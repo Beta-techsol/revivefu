@@ -125,6 +125,134 @@ export function getPakistanDateTimeFormatted(date: Date = new Date()): string {
   }).format(date)
 }
 
+const ALLOWED_PRODUCT_ID_TYPES = /^(UUID|INTEGER|BIGINT|SMALLINT|TEXT|VARCHAR\(\d+\))$/
+
+function resolveProductIdSqlType(colRow: any): { sqlType: string; expectedUdt: string } {
+  const dataType = String(colRow?.data_type || "").toLowerCase()
+  const udtName = String(colRow?.udt_name || "").toLowerCase()
+  const maxLen = Number(colRow?.character_maximum_length)
+
+  if (udtName === "uuid" || dataType === "uuid") {
+    return { sqlType: "UUID", expectedUdt: "uuid" }
+  }
+  if (udtName === "int8" || dataType === "bigint") {
+    return { sqlType: "BIGINT", expectedUdt: "int8" }
+  }
+  if (udtName === "int2" || dataType === "smallint") {
+    return { sqlType: "SMALLINT", expectedUdt: "int2" }
+  }
+  if (udtName === "int4" || dataType === "integer") {
+    return { sqlType: "INTEGER", expectedUdt: "int4" }
+  }
+  if (dataType === "character varying" || udtName === "varchar") {
+    const len = Number.isFinite(maxLen) && maxLen > 0 && maxLen <= 1024 ? maxLen : 255
+    return { sqlType: `VARCHAR(${len})`, expectedUdt: "varchar" }
+  }
+  if (dataType === "text" || udtName === "text") {
+    return { sqlType: "TEXT", expectedUdt: "text" }
+  }
+
+  return { sqlType: "INTEGER", expectedUdt: "int4" }
+}
+
+async function execSafeDdl(statement: string): Promise<void> {
+  await sql.query(statement, [])
+}
+
+async function reconcileProductForeignKeyTable(
+  tableName: "seo_daily_runs" | "seo_metadata" | "seo_optimization_history" | "seo_keyword_research" | "seo_internal_links",
+  targetSqlType: string,
+  expectedUdt: string,
+): Promise<void> {
+  if (!ALLOWED_PRODUCT_ID_TYPES.test(targetSqlType)) {
+    throw new Error(`Unsupported products.id SQL type: ${targetSqlType}`)
+  }
+
+  const colRows = await sql`
+    SELECT data_type, udt_name
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = ${tableName}
+      AND column_name = 'product_id'
+    LIMIT 1
+  `
+  if (!colRows || colRows.length === 0) {
+    return
+  }
+
+  const currentUdt = String(colRows[0].udt_name || "").toLowerCase()
+
+  // Find existing foreign keys from this SEO table to products
+  const fkRows = await sql`
+    SELECT tc.constraint_name, rc.delete_rule
+    FROM information_schema.table_constraints tc
+    JOIN information_schema.referential_constraints rc
+      ON tc.constraint_name = rc.constraint_name
+      AND tc.constraint_schema = rc.constraint_schema
+    JOIN information_schema.constraint_column_usage ccu
+      ON rc.unique_constraint_name = ccu.constraint_name
+      AND rc.unique_constraint_schema = ccu.constraint_schema
+    WHERE tc.table_schema = current_schema()
+      AND tc.table_name = ${tableName}
+      AND tc.constraint_type = 'FOREIGN KEY'
+      AND ccu.table_name = 'products'
+  `
+
+  const expectedFkName = `${tableName}_product_id_fkey`
+
+  // Case 1: Type mismatch (e.g. partially initialized with UUID against INTEGER products.id)
+  if (currentUdt !== expectedUdt) {
+    for (const fk of fkRows || []) {
+      const cName = String(fk.constraint_name || "").replace(/"/g, "")
+      if (cName) {
+        await execSafeDdl(`ALTER TABLE "${tableName}" DROP CONSTRAINT IF EXISTS "${cName}"`)
+      }
+    }
+
+    const countRows = await sql.query(`SELECT COUNT(*)::int AS cnt FROM "${tableName}"`, [])
+    const rowCount = Number(countRows?.[0]?.cnt || 0)
+
+    if (rowCount === 0) {
+      const emptyExpr =
+        expectedUdt === "uuid"
+          ? "'00000000-0000-0000-0000-000000000000'::uuid"
+          : expectedUdt === "int4" || expectedUdt === "int8" || expectedUdt === "int2"
+            ? `0::${targetSqlType}`
+            : `''::${targetSqlType}`
+      await execSafeDdl(`ALTER TABLE "${tableName}" ALTER COLUMN product_id TYPE ${targetSqlType} USING ${emptyExpr}`)
+    } else if (expectedUdt === "int4" || expectedUdt === "int8" || expectedUdt === "int2") {
+      await execSafeDdl(
+        `ALTER TABLE "${tableName}" ALTER COLUMN product_id TYPE ${targetSqlType} USING (CASE WHEN product_id::text ~ '^[0-9]+$' THEN product_id::text::${targetSqlType} END)`,
+      )
+    } else {
+      await execSafeDdl(`ALTER TABLE "${tableName}" ALTER COLUMN product_id TYPE ${targetSqlType} USING product_id::text::${targetSqlType}`)
+    }
+
+    await execSafeDdl(
+      `ALTER TABLE "${tableName}" ADD CONSTRAINT "${expectedFkName}" FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE NO ACTION`,
+    )
+    return
+  }
+
+  // Case 2: Type already matches, ensure no ON DELETE CASCADE remains on SEO history/tables
+  const hasCascade = (fkRows || []).some((fk: any) => String(fk.delete_rule || "").toUpperCase() === "CASCADE")
+  if (hasCascade) {
+    for (const fk of fkRows || []) {
+      const cName = String(fk.constraint_name || "").replace(/"/g, "")
+      if (cName) {
+        await execSafeDdl(`ALTER TABLE "${tableName}" DROP CONSTRAINT IF EXISTS "${cName}"`)
+      }
+    }
+    await execSafeDdl(
+      `ALTER TABLE "${tableName}" ADD CONSTRAINT "${expectedFkName}" FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE NO ACTION`,
+    )
+  } else if (!fkRows || fkRows.length === 0) {
+    await execSafeDdl(
+      `ALTER TABLE "${tableName}" ADD CONSTRAINT "${expectedFkName}" FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE NO ACTION`,
+    )
+  }
+}
+
 export async function ensureSeoSchema(): Promise<void> {
   if (!hasDatabaseUrl) {
     getInMemorySeoStore()
@@ -133,10 +261,22 @@ export async function ensureSeoSchema(): Promise<void> {
 
   if (!globalForSeo.__reviveSeoSchemaReady) {
     globalForSeo.__reviveSeoSchemaReady = (async () => {
-      try {
-        await sql`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`
-      } catch {
-        // Ignore if extension already exists or managed by Neon role
+      // Inspect actual products.id column type in Neon instead of assuming UUID or INTEGER
+      const productIdCols = await sql`
+        SELECT data_type, udt_name, character_maximum_length
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'products'
+          AND column_name = 'id'
+        LIMIT 1
+      `
+      if (!productIdCols || productIdCols.length === 0) {
+        throw new Error("Base table 'products' (id column) was not found in the active PostgreSQL schema.")
+      }
+
+      const { sqlType: productIdSqlType, expectedUdt } = resolveProductIdSqlType(productIdCols[0])
+      if (!ALLOWED_PRODUCT_ID_TYPES.test(productIdSqlType)) {
+        throw new Error(`Unsupported products.id column type: ${productIdSqlType}`)
       }
 
       await sql`
@@ -176,11 +316,11 @@ export async function ensureSeoSchema(): Promise<void> {
         )
       `
 
-      await sql`
+      await execSafeDdl(`
         CREATE TABLE IF NOT EXISTS seo_daily_runs (
-          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
           run_date DATE NOT NULL,
-          product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+          product_id ${productIdSqlType} NOT NULL REFERENCES products(id) ON DELETE NO ACTION,
           status VARCHAR(32) NOT NULL CHECK (status IN ('processing', 'awaiting_approval', 'approved', 'rejected', 'failed')),
           selection_reason VARCHAR(255),
           ai_provider VARCHAR(64) NOT NULL DEFAULT 'google-gemini',
@@ -201,7 +341,8 @@ export async function ensureSeoSchema(): Promise<void> {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
-      `
+      `)
+      await reconcileProductForeignKeyTable("seo_daily_runs", productIdSqlType, expectedUdt)
 
       await sql`
         CREATE UNIQUE INDEX IF NOT EXISTS idx_seo_daily_runs_one_active_per_day
@@ -212,9 +353,9 @@ export async function ensureSeoSchema(): Promise<void> {
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_daily_runs_product ON seo_daily_runs(product_id)`
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_daily_runs_status ON seo_daily_runs(status)`
 
-      await sql`
+      await execSafeDdl(`
         CREATE TABLE IF NOT EXISTS seo_metadata (
-          product_id UUID PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
+          product_id ${productIdSqlType} PRIMARY KEY REFERENCES products(id) ON DELETE NO ACTION,
           seo_title VARCHAR(255),
           meta_description TEXT,
           focus_keyword VARCHAR(255),
@@ -237,12 +378,15 @@ export async function ensureSeoSchema(): Promise<void> {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
-      `
+      `)
+      await reconcileProductForeignKeyTable("seo_metadata", productIdSqlType, expectedUdt)
+      await sql`CREATE INDEX IF NOT EXISTS idx_seo_metadata_last_optimized ON seo_metadata(last_optimized_at)`
+      await sql`CREATE INDEX IF NOT EXISTS idx_seo_metadata_score ON seo_metadata(seo_score)`
 
-      await sql`
+      await execSafeDdl(`
         CREATE TABLE IF NOT EXISTS seo_optimization_history (
-          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-          product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          product_id ${productIdSqlType} NOT NULL REFERENCES products(id) ON DELETE NO ACTION,
           run_id UUID REFERENCES seo_daily_runs(id) ON DELETE SET NULL,
           previous_fields JSONB NOT NULL,
           new_fields JSONB NOT NULL,
@@ -258,13 +402,15 @@ export async function ensureSeoSchema(): Promise<void> {
           notes TEXT,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
-      `
+      `)
+      await reconcileProductForeignKeyTable("seo_optimization_history", productIdSqlType, expectedUdt)
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_history_product ON seo_optimization_history(product_id, created_at DESC)`
+      await sql`CREATE INDEX IF NOT EXISTS idx_seo_history_created ON seo_optimization_history(created_at DESC)`
 
-      await sql`
+      await execSafeDdl(`
         CREATE TABLE IF NOT EXISTS seo_keyword_research (
-          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-          product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          product_id ${productIdSqlType} NOT NULL REFERENCES products(id) ON DELETE NO ACTION,
           focus_keyword VARCHAR(255),
           secondary_keywords JSONB DEFAULT '[]',
           long_tail_keywords JSONB DEFAULT '[]',
@@ -282,13 +428,15 @@ export async function ensureSeoSchema(): Promise<void> {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
-      `
+      `)
+      await reconcileProductForeignKeyTable("seo_keyword_research", productIdSqlType, expectedUdt)
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_research_product ON seo_keyword_research(product_id, created_at DESC)`
+      await sql`CREATE INDEX IF NOT EXISTS idx_seo_research_expires ON seo_keyword_research(expires_at)`
 
-      await sql`
+      await execSafeDdl(`
         CREATE TABLE IF NOT EXISTS seo_internal_links (
-          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-          product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          product_id ${productIdSqlType} NOT NULL REFERENCES products(id) ON DELETE NO ACTION,
           run_id UUID REFERENCES seo_daily_runs(id) ON DELETE SET NULL,
           target_type VARCHAR(32) NOT NULL CHECK (target_type IN ('category', 'product', 'blog')),
           target_id VARCHAR(255),
@@ -299,7 +447,8 @@ export async function ensureSeoSchema(): Promise<void> {
           is_approved BOOLEAN NOT NULL DEFAULT false,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
-      `
+      `)
+      await reconcileProductForeignKeyTable("seo_internal_links", productIdSqlType, expectedUdt)
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_internal_links_product ON seo_internal_links(product_id)`
     })().catch((err) => {
       globalForSeo.__reviveSeoSchemaReady = undefined

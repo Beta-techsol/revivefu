@@ -54,6 +54,7 @@ interface SeoOverviewPanelProps {
   overview: OverviewData
   eligibleProducts: Array<{ productId: string; name: string; categoryName: string | null }>
   running: boolean
+  hideFailedBanner?: boolean
   onRunTodaySeo: (reoptimizeProductId?: string | null) => Promise<void>
   onOpenReviewTab: () => void
   onOpenIntegrationsTab: () => void
@@ -63,6 +64,7 @@ export default function SeoOverviewPanel({
   overview,
   eligibleProducts,
   running,
+  hideFailedBanner = false,
   onRunTodaySeo,
   onOpenReviewTab,
   onOpenIntegrationsTab,
@@ -163,7 +165,7 @@ export default function SeoOverviewPanel({
             </Alert>
           )}
 
-          {overview.todayRun?.status === "failed" && (
+          {!hideFailedBanner && overview.todayRun?.status === "failed" && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
               <AlertTitle>Previous Run Failed — Safe to Retry</AlertTitle>

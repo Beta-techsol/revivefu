@@ -1,0 +1,62 @@
+import { type NextRequest, NextResponse } from "next/server"
+import { unstable_noStore as noStore } from "next/cache"
+import { getDailyRunStatusByIdOrDate } from "@/lib/seo/engine"
+import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
+
+export const dynamic = "force-dynamic"
+export const revalidate = 0
+
+const noStoreHeaders = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+}
+
+/**
+ * Lightweight read-only run progress lookup.
+ * Reads ONLY database state (never invokes Gemini or external SEO APIs).
+ */
+export async function GET(request: NextRequest) {
+  noStore()
+  const auth = await requireAdmin(request)
+  if (!auth.admin) {
+    return NextResponse.json(
+      { success: false, error: auth.error },
+      { status: auth.status || 401, headers: noStoreHeaders },
+    )
+  }
+
+  try {
+    const runId = request.nextUrl.searchParams.get("runId")?.trim() || null
+    const { todayDate, run } = await getDailyRunStatusByIdOrDate(runId)
+
+    return NextResponse.json(
+      {
+        success: true,
+        todayDate,
+        run: run
+          ? {
+              id: run.id,
+              runDate: run.runDate,
+              productId: run.productId,
+              productName: run.beforeSnapshot?.name || null,
+              productSlug: run.beforeSnapshot?.slug || null,
+              status: run.status,
+              currentStage: run.currentStage || run.progressState?.currentStage || null,
+              progressState: run.progressState || null,
+              scoreBefore: run.scoreBefore,
+              scoreAfter: run.scoreAfter,
+              errorMessage: run.errorMessage,
+              startedAt: run.startedAt,
+              completedAt: run.completedAt,
+              hasDraftPayload: Boolean(run.generatedPayload),
+            }
+          : null,
+      },
+      { headers: noStoreHeaders },
+    )
+  } catch (err) {
+    return NextResponse.json(
+      { success: false, error: redactErrorMessage(err) },
+      { status: 500, headers: noStoreHeaders },
+    )
+  }
+}

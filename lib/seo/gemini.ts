@@ -50,10 +50,34 @@ const PAID_ONLY_MODELS = new Set([
   "lyria-3-pro-preview",
 ])
 
+export type GeminiErrorCode =
+  | "GEMINI_QUOTA_429"
+  | "GEMINI_AUTH"
+  | "GEMINI_MODEL_UNAVAILABLE"
+  | "GEMINI_TIMEOUT"
+  | "GEMINI_INVALID_JSON"
+  | "GEMINI_SCHEMA_VALIDATION"
+  | "GEMINI_ERROR"
+
+export class GeminiStageError extends Error {
+  code: GeminiErrorCode
+  failedBeforeApiCall: boolean
+  constructor(message: string, code: GeminiErrorCode, failedBeforeApiCall = false) {
+    super(message)
+    this.name = "GeminiStageError"
+    this.code = code
+    this.failedBeforeApiCall = failedBeforeApiCall
+  }
+}
+
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim()
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY environment variable is not configured.")
+    throw new GeminiStageError(
+      "GEMINI_API_KEY environment variable is not configured.",
+      "GEMINI_AUTH",
+      true,
+    )
   }
   return new GoogleGenAI({
     apiKey,
@@ -187,16 +211,29 @@ const generatedPayloadSchema = z.object({
   editorialNotes: z.string().trim().min(2).max(1200),
 })
 
+export interface GeminiGenerationHooks {
+  onPromptPrepared?: (modelToUse: string) => Promise<void> | void
+  onRequestSent?: (modelToUse: string) => Promise<void> | void
+  onResponseReceived?: () => Promise<void> | void
+  onValidating?: () => Promise<void> | void
+}
+
 export async function generateProductSeoWithGemini(params: {
   product: ProductSeoSnapshot
   research: KeywordResearchData
   linkContext: CatalogLinkContext
   settings: SeoSettings
+  timeoutMs?: number
+  hooks?: GeminiGenerationHooks
 }): Promise<{ payload: GeneratedSeoPayload; modelUsed: string }> {
-  const { product, research, linkContext, settings } = params
+  const { product, research, linkContext, settings, hooks } = params
 
   const modelCheck = isAllowedGeminiModel(settings.geminiModel)
   const modelToUse = modelCheck.allowed ? settings.geminiModel.replace(/^models\//, "") : "gemini-4-hydrogen"
+  const timeoutMs = Math.max(
+    8000,
+    params.timeoutMs ?? (Number(process.env.GEMINI_REQUEST_TIMEOUT_MS) || 38000),
+  )
 
   const ai = getGeminiClient()
 
@@ -272,9 +309,13 @@ STRICT WRITING & ACCURACY RULES:
     },
   }
 
+  await hooks?.onPromptPrepared?.(modelToUse)
+
   let responseText: string | undefined
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined
   try {
-    const response = await ai.models.generateContent({
+    await hooks?.onRequestSent?.(modelToUse)
+    const generatePromise = ai.models.generateContent({
       model: modelToUse,
       contents: `Analyze this Office Furniture product and produce comprehensive, natural SEO research and improvements as structured JSON.\n\nINPUT DATA:\n${JSON.stringify(promptPayload, null, 2)}`,
       config: {
@@ -359,23 +400,56 @@ STRICT WRITING & ACCURACY RULES:
         },
       },
     })
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        reject(
+          new GeminiStageError(
+            `Gemini API did not respond within ${Math.round(timeoutMs / 1000)}s. Safe to retry without consuming today's slot.`,
+            "GEMINI_TIMEOUT",
+            false,
+          ),
+        )
+      }, timeoutMs)
+    })
+
+    const response = await Promise.race([generatePromise, timeoutPromise])
     responseText = response.text
   } catch (err: any) {
+    if (err instanceof GeminiStageError) {
+      throw err
+    }
     const rawMsg = redactErrorMessage(err)
     if (/429|RESOURCE_EXHAUSTED|quota/i.test(rawMsg)) {
-      throw new Error(`Gemini API free-tier quota or rate limit reached (${modelToUse}). Please retry later or switch to gemini-3.1-flash-lite in Settings.`)
+      throw new GeminiStageError(
+        `Gemini API free-tier quota or rate limit reached (${modelToUse}). Please retry later or switch to gemini-3.1-flash-lite in Integrations & Config.`,
+        "GEMINI_QUOTA_429",
+        false,
+      )
     }
     if (/403|PERMISSION_DENIED|API_KEY_INVALID/i.test(rawMsg)) {
-      throw new Error("Gemini API authentication failed. Please verify GEMINI_API_KEY in Settings -> Secrets.")
+      throw new GeminiStageError(
+        "Gemini API authentication failed. Please verify GEMINI_API_KEY in your environment variables.",
+        "GEMINI_AUTH",
+        false,
+      )
     }
     if (/404|NOT_FOUND/i.test(rawMsg)) {
-      throw new Error(`Selected Gemini model '${modelToUse}' is unavailable. Update your model in Gemini API Settings.`)
+      throw new GeminiStageError(
+        `Selected Gemini model '${modelToUse}' is unavailable. Update your model in Integrations & Config.`,
+        "GEMINI_MODEL_UNAVAILABLE",
+        false,
+      )
     }
-    throw new Error(`Gemini generation failed: ${rawMsg}`)
+    throw new GeminiStageError(`Gemini generation failed: ${rawMsg}`, "GEMINI_ERROR", false)
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle)
   }
 
+  await hooks?.onResponseReceived?.()
+
   if (!responseText || !responseText.trim()) {
-    throw new Error("Gemini returned an empty response.")
+    throw new GeminiStageError("Gemini returned an empty response.", "GEMINI_INVALID_JSON", false)
   }
 
   const cleanJsonText = responseText
@@ -388,14 +462,24 @@ STRICT WRITING & ACCURACY RULES:
   try {
     parsedRaw = JSON.parse(cleanJsonText)
   } catch {
-    throw new Error("Gemini returned malformed JSON. No changes were saved.")
+    throw new GeminiStageError(
+      "Gemini returned malformed JSON. No changes were saved and today's slot was not consumed.",
+      "GEMINI_INVALID_JSON",
+      false,
+    )
   }
+
+  await hooks?.onValidating?.()
 
   const validated = generatedPayloadSchema.safeParse(parsedRaw)
   if (!validated.success) {
     const firstIssue = validated.error.issues[0]
     const issuePath = firstIssue?.path?.length ? `${firstIssue.path.join(".")}: ` : ""
-    throw new Error(`AI output failed schema validation: ${issuePath}${firstIssue?.message || "invalid structure"}`)
+    throw new GeminiStageError(
+      `AI output failed schema validation: ${issuePath}${firstIssue?.message || "invalid structure"}`,
+      "GEMINI_SCHEMA_VALIDATION",
+      false,
+    )
   }
 
   const data = validated.data

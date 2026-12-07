@@ -330,6 +330,8 @@ export async function ensureSeoSchema(): Promise<void> {
           before_snapshot JSONB NOT NULL DEFAULT '{}',
           generated_payload JSONB,
           validation_report JSONB,
+          current_stage VARCHAR(64),
+          progress_state JSONB NOT NULL DEFAULT '{}',
           score_before INTEGER DEFAULT 0,
           score_after INTEGER DEFAULT 0,
           error_message TEXT,
@@ -343,6 +345,8 @@ export async function ensureSeoSchema(): Promise<void> {
         )
       `)
       await reconcileProductForeignKeyTable("seo_daily_runs", productIdSqlType, expectedUdt)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS current_stage VARCHAR(64)`)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS progress_state JSONB NOT NULL DEFAULT '{}'`)
 
       await sql`
         CREATE UNIQUE INDEX IF NOT EXISTS idx_seo_daily_runs_one_active_per_day

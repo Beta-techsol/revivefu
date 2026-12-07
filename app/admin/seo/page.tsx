@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
   AlertCircle,
   CheckCircle2,
@@ -21,8 +21,93 @@ import HistoryRestorePanel from "@/components/admin/seo/history-restore-panel"
 import IntegrationsSettingsPanel from "@/components/admin/seo/integrations-settings-panel"
 import KeywordResearchPanel from "@/components/admin/seo/keyword-research-panel"
 import SeoOverviewPanel, { type OverviewData } from "@/components/admin/seo/seo-overview-panel"
+import SeoProgressTracker from "@/components/admin/seo/seo-progress-tracker"
 import TechnicalAuditPanel from "@/components/admin/seo/technical-audit-panel"
-import type { OptimizationHistoryRecord } from "@/lib/seo/types"
+import type { OptimizationHistoryRecord, RunProgressState, SeoStageKey } from "@/lib/seo/types"
+
+const STAGE_TEMPLATE: Array<{ key: SeoStageKey; stepNumber: number; label: string }> = [
+  { key: "initializing", stepNumber: 1, label: "Initializing SEO Engine" },
+  { key: "selecting_product", stepNumber: 2, label: "Selecting Office Furniture Product" },
+  { key: "analyzing_product", stepNumber: 3, label: "Analyzing Product Data" },
+  { key: "fetching_research", stepNumber: 4, label: "Fetching SEO Research" },
+  { key: "gemini_processing", stepNumber: 5, label: "Gemini AI Processing" },
+  { key: "preparing_preview", stepNumber: 6, label: "Preparing SEO Preview" },
+  { key: "finalizing_draft", stepNumber: 7, label: "Finalizing Draft" },
+]
+
+function createClientBootstrapProgress(geminiModel: string): RunProgressState {
+  const now = new Date().toISOString()
+  return {
+    runId: null,
+    overallStatus: "processing",
+    currentStage: "initializing",
+    startedAt: now,
+    updatedAt: now,
+    completedAt: null,
+    failedStage: null,
+    errorCode: null,
+    errorMessage: null,
+    safeToRetry: true,
+    stages: STAGE_TEMPLATE.map((def, idx) => ({
+      key: def.key,
+      stepNumber: def.stepNumber,
+      label: def.label,
+      status: idx === 0 ? "in_progress" : "pending",
+      message:
+        idx === 0
+          ? "Validating admin request, database connection & daily optimization limit..."
+          : "Waiting for previous stage...",
+      substeps: idx === 0 ? ["Submitting request to SEO engine"] : [],
+      startedAt: idx === 0 ? now : null,
+      completedAt: null,
+      durationMs: null,
+    })),
+    telemetry: {
+      geminiCalled: false,
+      geminiModel,
+      geminiStatus: "not_called",
+      gscStatus: "not_checked",
+      ga4Status: "not_checked",
+      autocompleteRequestsMade: 0,
+      autocompleteSuggestionsCount: 0,
+      internalLinkCandidatesCount: 0,
+      failedBeforeGemini: null,
+      totalDurationMs: null,
+    },
+  }
+}
+
+function buildClientFailureFallback(
+  prev: RunProgressState | null,
+  geminiModel: string,
+  errorCode: string,
+  errorMessage: string,
+  failedStage: SeoStageKey = "initializing",
+  safeToRetry = true,
+): RunProgressState {
+  const base: RunProgressState = prev
+    ? JSON.parse(JSON.stringify(prev))
+    : createClientBootstrapProgress(geminiModel)
+  const now = new Date().toISOString()
+  const active = base.stages.find((s) => s.status === "in_progress")?.key || failedStage
+  base.overallStatus = "failed"
+  base.currentStage = active
+  base.failedStage = active
+  base.errorCode = errorCode
+  base.errorMessage = errorMessage
+  base.safeToRetry = safeToRetry
+  base.completedAt = now
+  base.updatedAt = now
+  base.telemetry.failedBeforeGemini = !base.telemetry.geminiCalled
+  base.telemetry.totalDurationMs = Math.max(1, new Date(now).getTime() - new Date(base.startedAt).getTime())
+  const st = base.stages.find((s) => s.key === active)
+  if (st) {
+    st.status = "failed"
+    st.message = errorMessage
+    st.completedAt = now
+  }
+  return base
+}
 
 export default function AdminSeoPage() {
   const [activeTab, setActiveTab] = useState("overview")
@@ -34,22 +119,47 @@ export default function AdminSeoPage() {
   >([])
 
   const [runningDaily, setRunningDaily] = useState(false)
+  const [checkingStatus, setCheckingStatus] = useState(false)
+  const [liveProgress, setLiveProgress] = useState<RunProgressState | null>(null)
+  const [liveProductMeta, setLiveProductMeta] = useState<{ name?: string | null; slug?: string | null } | null>(null)
+  const [trackerVisible, setTrackerVisible] = useState(false)
+
   const [busyAction, setBusyAction] = useState<"approve" | "reject" | "regenerate" | null>(null)
   const [restoringId, setRestoringId] = useState<string | null>(null)
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null)
   const [bannerError, setBannerError] = useState<string | null>(null)
+
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pollingInFlightRef = useRef(false)
+  const activeRunIdRef = useRef<string | null>(null)
+  const lastOverrideIdRef = useRef<string | null>(null)
+  const autoSwitchOnFinishRef = useRef(false)
 
   const clearBanners = () => {
     setBannerSuccess(null)
     setBannerError(null)
   }
 
-  const loadDashboardData = useCallback(async () => {
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+    pollingInFlightRef.current = false
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      stopPolling()
+    }
+  }, [stopPolling])
+
+  const loadDashboardData = useCallback(async (opts?: { skipProgressAttach?: boolean }) => {
     try {
       const [ovRes, histRes, resRes] = await Promise.all([
-        fetch("/api/admin/seo/overview", { credentials: "include" }),
-        fetch("/api/admin/seo/history?limit=50", { credentials: "include" }),
-        fetch("/api/admin/seo/research", { credentials: "include" }),
+        fetch("/api/admin/seo/overview", { credentials: "include", cache: "no-store" }),
+        fetch("/api/admin/seo/history?limit=50", { credentials: "include", cache: "no-store" }),
+        fetch("/api/admin/seo/research", { credentials: "include", cache: "no-store" }),
       ])
 
       const ovJson = await ovRes.json()
@@ -58,52 +168,265 @@ export default function AdminSeoPage() {
 
       if (!ovRes.ok || !ovJson.success) {
         setBannerError(ovJson.error || "Failed to load Revive AI SEO Center.")
-        return
+        return null
       }
 
-      setOverview(ovJson.data)
+      const ovData: OverviewData = ovJson.data
+      setOverview(ovData)
       if (histRes.ok && histJson.success) {
         setHistory(histJson.history || [])
       }
       if (resRes.ok && resJson.success) {
         setEligibleProducts(resJson.data?.eligibleProducts || [])
       }
+
+      if (!opts?.skipProgressAttach && ovData.todayRun?.status === "processing") {
+        activeRunIdRef.current = ovData.todayRun.id
+        setLiveProductMeta({
+          name: ovData.todayRun.beforeSnapshot?.name || null,
+          slug: ovData.todayRun.beforeSnapshot?.slug || null,
+        })
+        if (ovData.todayRun.progressState) {
+          setLiveProgress(ovData.todayRun.progressState)
+        }
+        setTrackerVisible(true)
+        setRunningDaily(true)
+        autoSwitchOnFinishRef.current = true
+      }
+
+      return ovData
     } catch {
       setBannerError("Network error loading Revive AI SEO Center.")
+      return null
     } finally {
       setLoading(false)
     }
   }, [])
 
+  const pollRunStatusOnce = useCallback(async (): Promise<{
+    found: boolean
+    status: string | null
+    run: any
+  }> => {
+    if (pollingInFlightRef.current) {
+      return { found: false, status: null, run: null }
+    }
+    pollingInFlightRef.current = true
+    try {
+      const query = activeRunIdRef.current ? `?runId=${encodeURIComponent(activeRunIdRef.current)}` : ""
+      const res = await fetch(`/api/admin/seo/status${query}`, {
+        credentials: "include",
+        cache: "no-store",
+      })
+      if (!res.ok) {
+        return { found: false, status: null, run: null }
+      }
+      const json = await res.json()
+      const run = json?.run || null
+      if (!run) {
+        return { found: false, status: null, run: null }
+      }
+
+      if (run.id) {
+        activeRunIdRef.current = run.id
+      }
+      if (run.productName || run.productSlug) {
+        setLiveProductMeta({ name: run.productName || null, slug: run.productSlug || null })
+      }
+      if (run.progressState) {
+        setLiveProgress(run.progressState)
+      }
+
+      if (run.status === "awaiting_approval") {
+        stopPolling()
+        setRunningDaily(false)
+        await loadDashboardData({ skipProgressAttach: true })
+        if (autoSwitchOnFinishRef.current) {
+          autoSwitchOnFinishRef.current = false
+          setBannerSuccess(`SEO analysis completed for ${run.productName || "product"}. Review Before vs After below.`)
+          setActiveTab("optimizer")
+        }
+      } else if (run.status === "approved" || run.status === "rejected") {
+        stopPolling()
+        setRunningDaily(false)
+        autoSwitchOnFinishRef.current = false
+        await loadDashboardData({ skipProgressAttach: true })
+      } else if (run.status === "failed") {
+        stopPolling()
+        setRunningDaily(false)
+        autoSwitchOnFinishRef.current = false
+        setBannerError(run.errorMessage || "SEO run failed.")
+        await loadDashboardData({ skipProgressAttach: true })
+      }
+
+      return { found: true, status: run.status, run }
+    } catch {
+      return { found: false, status: null, run: null }
+    } finally {
+      pollingInFlightRef.current = false
+    }
+  }, [loadDashboardData, stopPolling])
+
+  const startPolling = useCallback(
+    (initialRunId?: string | null) => {
+      stopPolling()
+      if (initialRunId) {
+        activeRunIdRef.current = initialRunId
+      }
+      pollTimerRef.current = setInterval(() => {
+        void pollRunStatusOnce()
+      }, 3500)
+    },
+    [pollRunStatusOnce, stopPolling],
+  )
+
   useEffect(() => {
-    loadDashboardData()
-  }, [loadDashboardData])
+    void (async () => {
+      const ov = await loadDashboardData()
+      if (ov?.todayRun?.status === "processing") {
+        startPolling(ov.todayRun.id)
+      }
+    })()
+  }, [loadDashboardData, startPolling])
+
+  const handleCheckLiveStatus = async () => {
+    setCheckingStatus(true)
+    try {
+      const checked = await pollRunStatusOnce()
+      if (checked.status === "processing") {
+        setRunningDaily(true)
+        setTrackerVisible(true)
+        startPolling(checked.run?.id)
+      }
+    } finally {
+      setCheckingStatus(false)
+    }
+  }
 
   const handleRunTodaySeo = async (reoptimizeProductId?: string | null) => {
+    if (runningDaily) return
     clearBanners()
+    lastOverrideIdRef.current = reoptimizeProductId || null
+    autoSwitchOnFinishRef.current = true
+    activeRunIdRef.current = null
+
+    const modelName = overview?.settings?.geminiModel || "gemini-4-hydrogen"
+    const bootstrap = createClientBootstrapProgress(modelName)
+    setLiveProgress(bootstrap)
+    setLiveProductMeta(
+      overview?.nextCandidate && !reoptimizeProductId
+        ? { name: overview.nextCandidate.name, slug: overview.nextCandidate.slug }
+        : null,
+    )
+    setTrackerVisible(true)
     setRunningDaily(true)
+
+    // Poll DB state every 3.5s while POST executes so all 7 backend stages appear live
+    startPolling(null)
+
+    const controller = new AbortController()
+    const clientTimeout = setTimeout(() => controller.abort(), 58000)
+
     try {
       const res = await fetch("/api/admin/seo/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
+        signal: controller.signal,
         body: JSON.stringify({ reoptimizeProductId: reoptimizeProductId || null }),
       })
       const json = await res.json()
-      if (!res.ok || !json.success) {
-        setBannerError(json.error || "Failed to run daily SEO optimization.")
-        await loadDashboardData()
+
+      // Case 1: Another tab or request already holds today's processing lock -> attach & keep polling
+      if (res.status === 409 || json.status === "in_progress") {
+        const existingRun = json.run
+        if (existingRun?.id) activeRunIdRef.current = existingRun.id
+        if (existingRun?.beforeSnapshot) {
+          setLiveProductMeta({
+            name: existingRun.beforeSnapshot.name || null,
+            slug: existingRun.beforeSnapshot.slug || null,
+          })
+        }
+        if (json.progressState || existingRun?.progressState) {
+          setLiveProgress(json.progressState || existingRun.progressState)
+        }
+        startPolling(existingRun?.id || null)
         return
       }
-      setBannerSuccess(json.message || "SEO optimization draft ready for review.")
-      await loadDashboardData()
-      if (json.run?.generatedPayload) {
-        setActiveTab("optimizer")
+
+      // Case 2: Error returned by backend (400 / 429 / 500 / 504)
+      if (!res.ok || !json.success) {
+        stopPolling()
+        setRunningDaily(false)
+        autoSwitchOnFinishRef.current = false
+        const errMsg = json.error || "Failed to run daily SEO optimization."
+        setBannerError(errMsg)
+        if (json.progressState) {
+          setLiveProgress(json.progressState)
+        } else {
+          setLiveProgress((prev) =>
+            buildClientFailureFallback(
+              prev,
+              modelName,
+              json.errorCode || "PIPELINE_ERROR",
+              errMsg,
+              json.failedStage || "initializing",
+              json.safeToRetry !== false,
+            ),
+          )
+        }
+        await loadDashboardData({ skipProgressAttach: true })
+        return
       }
-    } catch {
-      setBannerError("Network error executing today's SEO optimization.")
-    } finally {
+
+      // Case 3: Success or non-error terminal status
+      stopPolling()
       setRunningDaily(false)
+      if (json.run?.beforeSnapshot) {
+        setLiveProductMeta({
+          name: json.run.beforeSnapshot.name || null,
+          slug: json.run.beforeSnapshot.slug || null,
+        })
+      }
+      if (json.progressState || json.run?.progressState) {
+        setLiveProgress(json.progressState || json.run.progressState)
+      }
+
+      if (json.status === "no_eligible_products") {
+        autoSwitchOnFinishRef.current = false
+        setBannerError(json.message)
+      } else {
+        setBannerSuccess(json.message || "SEO optimization draft ready for review.")
+        if (json.run?.generatedPayload) {
+          setActiveTab("optimizer")
+        }
+      }
+      await loadDashboardData({ skipProgressAttach: true })
+    } catch (err: any) {
+      // Network interruption or client timeout: check live backend status BEFORE assuming failure or allowing retry!
+      const isTimeout = err?.name === "AbortError"
+      const checked = await pollRunStatusOnce()
+      if (checked.status === "processing") {
+        setRunningDaily(true)
+        startPolling(checked.run?.id)
+        return
+      }
+      if (checked.status === "awaiting_approval" || checked.status === "failed") {
+        return
+      }
+
+      stopPolling()
+      setRunningDaily(false)
+      autoSwitchOnFinishRef.current = false
+      const fallbackMsg = isTimeout
+        ? "Request timed out after 58s waiting for the server. Click Check Live Status to verify whether the draft finished before retrying."
+        : "Network interruption while contacting the SEO engine. Check live status before retrying."
+      setBannerError(fallbackMsg)
+      setLiveProgress((prev) =>
+        buildClientFailureFallback(prev, modelName, "NETWORK_OR_TIMEOUT", fallbackMsg, "gemini_processing", true),
+      )
+    } finally {
+      clearTimeout(clientTimeout)
     }
   }
 
@@ -127,7 +450,8 @@ export default function AdminSeoPage() {
         return
       }
       setBannerSuccess(json.message || "Approved and saved SEO improvements to database.")
-      await loadDashboardData()
+      setTrackerVisible(false)
+      await loadDashboardData({ skipProgressAttach: true })
     } catch {
       setBannerError("Network error saving approved SEO updates.")
     } finally {
@@ -155,7 +479,8 @@ export default function AdminSeoPage() {
         return
       }
       setBannerSuccess(json.message || "Draft rejected without modifying product records.")
-      await loadDashboardData()
+      setTrackerVisible(false)
+      await loadDashboardData({ skipProgressAttach: true })
       setActiveTab("overview")
     } catch {
       setBannerError("Network error rejecting SEO draft.")
@@ -181,7 +506,7 @@ export default function AdminSeoPage() {
         return
       }
       setBannerSuccess(json.message || "Generated a fresh SEO proposal.")
-      await loadDashboardData()
+      await loadDashboardData({ skipProgressAttach: true })
     } catch {
       setBannerError("Network error regenerating SEO proposal.")
     } finally {
@@ -205,7 +530,7 @@ export default function AdminSeoPage() {
         return
       }
       setBannerSuccess(json.message || "Previous SEO values restored.")
-      await loadDashboardData()
+      await loadDashboardData({ skipProgressAttach: true })
     } catch {
       setBannerError("Network error restoring previous SEO values.")
     } finally {
@@ -224,6 +549,8 @@ export default function AdminSeoPage() {
     )
   }
 
+  const hideOverviewFailedBanner = Boolean(trackerVisible && liveProgress?.overallStatus === "failed")
+
   return (
     <div className="p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
       {/* Page Title Bar */}
@@ -236,10 +563,22 @@ export default function AdminSeoPage() {
             Daily Office Furniture SEO Optimization, Search Signal Research, Technical Audit &amp; Safe Rollback
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadDashboardData} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh Center
-        </Button>
+        <div className="flex items-center gap-2">
+          {liveProgress && !trackerVisible && (
+            <Button variant="outline" size="sm" onClick={() => setTrackerVisible(true)}>
+              Show Last Run Progress
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void loadDashboardData()}
+            disabled={loading || runningDaily}
+          >
+            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh Center
+          </Button>
+        </div>
       </div>
 
       {/* Feedback Alerts */}
@@ -249,11 +588,28 @@ export default function AdminSeoPage() {
           <AlertDescription>{bannerSuccess}</AlertDescription>
         </Alert>
       )}
-      {bannerError && (
+      {bannerError && !hideOverviewFailedBanner && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>{bannerError}</AlertDescription>
         </Alert>
+      )}
+
+      {/* Live 7-Stage SEO Progress Tracker */}
+      {trackerVisible && liveProgress && (
+        <SeoProgressTracker
+          progress={liveProgress}
+          productName={liveProductMeta?.name}
+          productSlug={liveProductMeta?.slug}
+          checkingStatus={checkingStatus}
+          onRetry={() => void handleRunTodaySeo(lastOverrideIdRef.current)}
+          onCheckStatus={() => void handleCheckLiveStatus()}
+          onOpenReview={() => {
+            setActiveTab("optimizer")
+            setTrackerVisible(false)
+          }}
+          onDismiss={() => setTrackerVisible(false)}
+        />
       )}
 
       {/* Multi-Section Navigation Tabs (Sections 1-9) */}
@@ -294,6 +650,7 @@ export default function AdminSeoPage() {
               overview={overview}
               eligibleProducts={eligibleProducts}
               running={runningDaily}
+              hideFailedBanner={hideOverviewFailedBanner}
               onRunTodaySeo={handleRunTodaySeo}
               onOpenReviewTab={() => setActiveTab("optimizer")}
               onOpenIntegrationsTab={() => setActiveTab("settings")}
@@ -305,6 +662,7 @@ export default function AdminSeoPage() {
           <BeforeAfterReview
             run={overview?.todayRun || null}
             busyAction={busyAction}
+            running={runningDaily}
             onApprove={handleApprove}
             onReject={handleReject}
             onRegenerate={handleRegenerate}
@@ -338,7 +696,7 @@ export default function AdminSeoPage() {
               setBannerSuccess(null)
               setBannerError(msg)
             }}
-            onOverviewRefresh={loadDashboardData}
+            onOverviewRefresh={() => loadDashboardData().then(() => undefined)}
           />
         </TabsContent>
       </Tabs>

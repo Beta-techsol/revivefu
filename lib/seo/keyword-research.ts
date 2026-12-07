@@ -13,7 +13,7 @@ export interface CatalogLinkContext {
 /**
  * Fetches live Google Autocomplete suggestions for Pakistan (gl=pk&hl=en) with a bounded timeout.
  */
-async function fetchGoogleAutocomplete(queries: string[]): Promise<string[]> {
+async function fetchGoogleAutocomplete(queries: string[]): Promise<{ suggestions: string[]; requestsMade: number }> {
   const suggestions = new Set<string>()
   const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter((q) => q.length >= 3))).slice(0, 3)
 
@@ -44,7 +44,10 @@ async function fetchGoogleAutocomplete(queries: string[]): Promise<string[]> {
     }
   }
 
-  return Array.from(suggestions).slice(0, 18)
+  return {
+    suggestions: Array.from(suggestions).slice(0, 18),
+    requestsMade: uniqueQueries.length,
+  }
 }
 
 export async function fetchCatalogLinkContext(
@@ -213,14 +216,22 @@ export async function saveKeywordResearch(data: KeywordResearchData): Promise<vo
   `
 }
 
-export async function gatherProductResearch(
+export async function gatherProductResearchWithMeta(
   product: ProductSeoSnapshot,
   forceRefresh = false,
-): Promise<KeywordResearchData> {
+): Promise<{
+  research: KeywordResearchData
+  fromCache: boolean
+  autocompleteRequestsMade: number
+}> {
   if (!forceRefresh) {
     const cached = await getCachedResearch(product.productId)
     if (cached) {
-      return cached
+      return {
+        research: cached,
+        fromCache: true,
+        autocompleteRequestsMade: 0,
+      }
     }
   }
 
@@ -232,12 +243,13 @@ export async function gatherProductResearch(
   ]
 
   // Fetch GSC, GA4, and Google Autocomplete concurrently within bounded timeouts
-  const [gscData, ga4Data, autocompleteSuggestions] = await Promise.all([
+  const [gscData, ga4Data, autocompleteRes] = await Promise.all([
     fetchGscProductData(product.productUrl),
     fetchGa4ProductMetrics(product.slug),
     fetchGoogleAutocomplete(seedQueries),
   ])
 
+  const autocompleteSuggestions = autocompleteRes.suggestions
   const dataSources: string[] = ["Catalog Specifications & Category Context"]
   if (gscData.available && !gscData.insufficientData) {
     dataSources.unshift("Google Search Console (Actual Queries)")
@@ -279,5 +291,17 @@ export async function gatherProductResearch(
   }
 
   await saveKeywordResearch(research)
-  return research
+  return {
+    research,
+    fromCache: false,
+    autocompleteRequestsMade: autocompleteRes.requestsMade,
+  }
+}
+
+export async function gatherProductResearch(
+  product: ProductSeoSnapshot,
+  forceRefresh = false,
+): Promise<KeywordResearchData> {
+  const res = await gatherProductResearchWithMeta(product, forceRefresh)
+  return res.research
 }

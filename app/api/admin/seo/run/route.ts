@@ -1,10 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { unstable_noStore as noStore } from "next/cache"
-import { runDailySeoOptimization } from "@/lib/seo/engine"
+import { runDailySeoOptimization, SeoRunExecutionError } from "@/lib/seo/engine"
 import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
+export const maxDuration = 60
 
 const noStoreHeaders = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
@@ -25,16 +26,48 @@ export async function POST(request: NextRequest) {
       body = {}
     }
 
+    const configuredTimeout = Number(process.env.SEO_RUN_TIMEOUT_MS)
+    const timeoutMs =
+      Number.isFinite(configuredTimeout) && configuredTimeout >= 12000 && configuredTimeout <= 58000
+        ? configuredTimeout
+        : 52000
+
     const result = await runDailySeoOptimization({
       adminEmail: auth.admin.email,
       reoptimizeProductId: body.reoptimizeProductId ? String(body.reoptimizeProductId) : null,
+      timeoutMs,
     })
 
     const statusCode = result.status === "in_progress" ? 409 : 200
     return NextResponse.json({ success: true, ...result }, { status: statusCode, headers: noStoreHeaders })
   } catch (err) {
+    if (err instanceof SeoRunExecutionError) {
+      const msg = redactErrorMessage(err)
+      console.error("Daily SEO run error:", err.errorCode, msg)
+      return NextResponse.json(
+        {
+          success: false,
+          error: msg,
+          errorCode: err.errorCode,
+          failedStage: err.failedStage,
+          safeToRetry: err.safeToRetry,
+          progressState: err.progressState,
+        },
+        { status: err.statusCode, headers: noStoreHeaders },
+      )
+    }
+
     const msg = redactErrorMessage(err)
     console.error("Daily SEO run error:", msg)
-    return NextResponse.json({ success: false, error: msg }, { status: 400, headers: noStoreHeaders })
+    return NextResponse.json(
+      {
+        success: false,
+        error: msg,
+        errorCode: "INITIALIZATION_ERROR",
+        failedStage: "initializing",
+        safeToRetry: true,
+      },
+      { status: 500, headers: noStoreHeaders },
+    )
   }
 }

@@ -28,6 +28,7 @@ import type { DailyRunRecord, SeoQualityScore } from "@/lib/seo/types"
 interface BeforeAfterReviewProps {
   run: DailyRunRecord | null
   busyAction: "approve" | "reject" | "regenerate" | null
+  running?: boolean
   onApprove: (edits?: {
     seoTitle: string
     metaDescription: string
@@ -80,6 +81,7 @@ function ScoreBreakdownCard({
 export default function BeforeAfterReview({
   run,
   busyAction,
+  running = false,
   onApprove,
   onReject,
   onRegenerate,
@@ -132,10 +134,17 @@ export default function BeforeAfterReview({
           </div>
           <Button
             onClick={onTriggerRun}
-            disabled={busyAction !== null}
+            disabled={busyAction !== null || running}
             className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
           >
-            Run Today&apos;s SEO Now
+            {running ? (
+              <>
+                <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                Running Today&apos;s SEO...
+              </>
+            ) : (
+              "Run Today's SEO Now"
+            )}
           </Button>
         </CardContent>
       </Card>

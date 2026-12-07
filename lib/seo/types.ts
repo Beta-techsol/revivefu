@@ -206,11 +206,75 @@ export interface TechnicalAuditResult {
   }
 }
 
+export type SeoStageKey =
+  | "initializing"
+  | "selecting_product"
+  | "analyzing_product"
+  | "fetching_research"
+  | "gemini_processing"
+  | "preparing_preview"
+  | "finalizing_draft"
+
+export type SeoStageStatus = "pending" | "in_progress" | "completed" | "failed" | "skipped"
+
+export interface SeoStageRecord {
+  key: SeoStageKey
+  stepNumber: number
+  label: string
+  status: SeoStageStatus
+  message: string
+  substeps: string[]
+  startedAt: string | null
+  completedAt: string | null
+  durationMs: number | null
+}
+
+export interface RunTelemetry {
+  geminiCalled: boolean
+  geminiModel: string
+  geminiStatus:
+    | "not_called"
+    | "preparing"
+    | "waiting_response"
+    | "validating"
+    | "succeeded"
+    | "quota_exceeded"
+    | "auth_error"
+    | "invalid_json"
+    | "validation_failed"
+    | "timeout"
+    | "failed"
+  gscStatus: "not_checked" | "checking" | "live" | "cached" | "unavailable" | "error"
+  ga4Status: "not_checked" | "checking" | "live" | "cached" | "skipped" | "error"
+  autocompleteRequestsMade: number
+  autocompleteSuggestionsCount: number
+  internalLinkCandidatesCount: number
+  failedBeforeGemini: boolean | null
+  totalDurationMs: number | null
+}
+
+export interface RunProgressState {
+  runId: string | null
+  overallStatus: DailyRunStatus
+  currentStage: SeoStageKey
+  startedAt: string
+  updatedAt: string
+  completedAt: string | null
+  failedStage: SeoStageKey | null
+  errorCode: string | null
+  errorMessage: string | null
+  safeToRetry: boolean
+  stages: SeoStageRecord[]
+  telemetry: RunTelemetry
+}
+
 export interface DailyRunRecord {
   id: string
   runDate: string
   productId: string
   status: DailyRunStatus
+  currentStage?: SeoStageKey | null
+  progressState?: RunProgressState | null
   selectionReason: string | null
   aiProvider: string
   aiModel: string

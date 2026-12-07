@@ -15,6 +15,8 @@ async function getProduct(slug: string) {
         p.name,
         p.description,
         p.short_description,
+        p.meta_title,
+        p.meta_description,
         p.price::numeric as price,
         p.images,
         COALESCE(
@@ -33,7 +35,26 @@ async function getProduct(slug: string) {
       LIMIT 1
     `
 
-    return result && result.length > 0 ? result[0] : null
+    const product = result && result.length > 0 ? result[0] : null
+    if (!product) return null
+
+    if (process.env.DATABASE_URL) {
+      try {
+        const seoRows = await sql`
+          SELECT seo_title, meta_description, focus_keyword, secondary_keywords, canonical_url
+          FROM seo_metadata
+          WHERE product_id = ${product.id}
+          LIMIT 1
+        `
+        if (seoRows && seoRows.length > 0) {
+          product.seo_meta = seoRows[0]
+        }
+      } catch {
+        // seo_metadata table may not exist yet before first SEO setup
+      }
+    }
+
+    return product
   } catch (error) {
     console.error("Error fetching product for metadata:", error)
     return null
@@ -90,6 +111,12 @@ export async function generateMetadata({ params }: { params: { slug: string } })
     }
   }
 
+  const seoMeta = product.seo_meta || {}
+  const secondaryKws = Array.isArray(seoMeta.secondary_keywords) ? seoMeta.secondary_keywords : []
+  const combinedKws = [seoMeta.focus_keyword, ...secondaryKws].filter(
+    (k): k is string => typeof k === "string" && k.trim().length > 0,
+  )
+
   return generateProductMetadata({
     name: product.name || "Furniture Product",
     slug: product.slug || params.slug,
@@ -97,6 +124,10 @@ export async function generateMetadata({ params }: { params: { slug: string } })
     price: Number.parseFloat(product.price) || 0,
     image: getFirstImage(product.images),
     category: product.category_name || "Furniture",
+    metaTitle: seoMeta.seo_title || product.meta_title || null,
+    metaDescription: seoMeta.meta_description || product.meta_description || null,
+    keywords: combinedKws.length > 0 ? combinedKws : null,
+    canonicalUrl: seoMeta.canonical_url || null,
   })
 }
 

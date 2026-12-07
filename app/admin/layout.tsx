@@ -16,6 +16,7 @@ import {
   PenTool,
   Loader2,
   UserPlus,
+  Sparkles,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -241,6 +242,7 @@ export default function AdminLayout({
     { id: "products", label: "Products", icon: Package, href: "/admin/products" },
     { id: "categories", label: "Categories", icon: FolderOpen, href: "/admin/categories" },
     { id: "ai-categorizer", label: "AI Categorizer", icon: PenTool, href: "/admin/ai-categorizer" },
+    { id: "seo", label: "AI SEO Center", icon: Sparkles, href: "/admin/seo" },
     { id: "upload", label: "Upload CSV", icon: Upload, href: "/admin/upload" },
     { id: "customers", label: "Customers", icon: Users, href: "/admin/customers" },
     { id: "blog", label: "Blog", icon: PenTool, href: "/admin/blog" },

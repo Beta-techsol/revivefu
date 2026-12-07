@@ -129,6 +129,54 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
         ? [{ id: product.category_id, name: product.category_name, slug: product.category_slug }]
         : []
 
+    let seoData: any = null
+    try {
+      if (process.env.DATABASE_URL) {
+        const seoRows = await sql`
+          SELECT image_alt_texts, faqs, focus_keyword, canonical_url
+          FROM seo_metadata
+          WHERE product_id = ${product.id}
+          LIMIT 1
+        `
+        const linkRows = await sql`
+          SELECT target_type, target_title, target_url, anchor_text
+          FROM seo_internal_links
+          WHERE product_id = ${product.id} AND is_approved = true
+          LIMIT 6
+        `
+        if ((seoRows && seoRows.length > 0) || (linkRows && linkRows.length > 0)) {
+          const row = seoRows?.[0] || {}
+          seoData = {
+            focusKeyword: row.focus_keyword || null,
+            canonicalUrl: row.canonical_url || null,
+            imageAltTexts: Array.isArray(row.image_alt_texts) ? row.image_alt_texts : [],
+            faqs: Array.isArray(row.faqs) ? row.faqs : [],
+            internalLinks: (linkRows || []).map((l: any) => ({
+              targetType: l.target_type,
+              targetTitle: l.target_title,
+              targetUrl: l.target_url,
+              anchorText: l.anchor_text,
+            })),
+          }
+        }
+      } else {
+        const g = (globalThis as any).__reviveSeoStore
+        const meta = g?.metadata?.[String(product.id)]
+        const links = g?.internalLinks?.[String(product.id)] || []
+        if (meta || links.length > 0) {
+          seoData = {
+            focusKeyword: meta?.focusKeyword || null,
+            canonicalUrl: meta?.canonicalUrl || null,
+            imageAltTexts: Array.isArray(meta?.imageAltTexts) ? meta.imageAltTexts : [],
+            faqs: Array.isArray(meta?.faqs) ? meta.faqs : [],
+            internalLinks: links.filter((l: any) => l.isApproved),
+          }
+        }
+      }
+    } catch {
+      // Non-fatal if SEO tables have not been initialized yet
+    }
+
     const transformedProduct = {
       ...product,
       price: Number.parseFloat(product.price) || 0,
@@ -145,6 +193,7 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       category_slug: product.category_slug || parsedCategories[0]?.slug || null,
       category_id: product.category_id || parsedCategories[0]?.id || null,
       room_type: product.room_type_name || null,
+      seo_data: seoData,
     }
 
     return NextResponse.json(

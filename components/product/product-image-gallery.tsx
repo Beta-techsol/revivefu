@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils"
 interface ProductImageGalleryProps {
   images: string[]
   productName: string
+  imageAlts?: Array<{ imageUrl: string; altText: string }>
   onWishlistToggle?: () => void
   isWishlisted?: boolean
   on360ViewClick?: () => void
@@ -17,6 +18,7 @@ interface ProductImageGalleryProps {
 export default function ProductImageGallery({
   images,
   productName,
+  imageAlts,
   onWishlistToggle,
   isWishlisted = false,
   on360ViewClick,
@@ -34,6 +36,12 @@ export default function ProductImageGallery({
   const getSrc = (index: number) => {
     if (failedIndices[index]) return "/placeholder.svg"
     return safeImages[index] || "/placeholder.svg"
+  }
+
+  const getAlt = (index: number, fallback: string) => {
+    const url = safeImages[index]
+    const matched = imageAlts?.find((a) => a.imageUrl === url) || imageAlts?.[index]
+    return matched?.altText && matched.altText.trim().length > 0 ? matched.altText : fallback
   }
 
   const scrollThumbnails = (direction: "up" | "down") => {
@@ -76,7 +84,7 @@ export default function ProductImageGallery({
               >
                 <SmartImage
                   src={getSrc(actualIndex)}
-                  alt={`${productName} view ${actualIndex + 1}`}
+                  alt={getAlt(actualIndex, `${productName} view ${actualIndex + 1}`)}
                   fill
                   sizes="64px"
                   className="object-cover"
@@ -103,7 +111,7 @@ export default function ProductImageGallery({
         <div className="relative aspect-square rounded-xl overflow-hidden bg-gray-50">
           <SmartImage
             src={getSrc(activeIndex)}
-            alt={productName}
+            alt={getAlt(activeIndex, productName)}
             fill
             sizes="(max-width: 1024px) 100vw, 50vw"
             className="object-cover"

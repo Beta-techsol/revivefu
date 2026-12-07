@@ -48,6 +48,11 @@ interface Product {
   category_id: string
   rating?: number
   reviews?: number
+  seo_data?: {
+    imageAltTexts?: Array<{ imageUrl: string; altText: string }>
+    faqs?: Array<{ question: string; answer: string }>
+    internalLinks?: Array<{ targetType: string; targetTitle: string; targetUrl: string; anchorText: string }>
+  } | null
 }
 
 function sanitizeImageUrl(url: unknown): string | null {
@@ -303,17 +308,24 @@ export default function ProductPage() {
 
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"
 
+  const plainSchemaDescription = (product.description || product.short_description || product.name || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+
   const productSchema: any = {
     "@context": "https://schema.org/",
     "@type": "Product",
     name: product.name,
+    sku: product.sku || undefined,
+    url: `${baseUrl}/product/${product.slug}`,
     image: safeImages,
-    description: product.description || product.short_description || product.name,
-    
+    description: plainSchemaDescription,
     brand: {
       "@type": "Brand",
       name: product.brand || "Revive Furniture",
     },
+    ...(product.category_name ? { category: product.category_name } : {}),
     offers: {
       "@type": "Offer",
       url: `${baseUrl}/product/${product.slug}`,
@@ -361,11 +373,13 @@ export default function ProductPage() {
     },
   }
 
-  if (reviewCount > 0) {
+  if (reviewCount > 0 && averageRating > 0) {
     productSchema.aggregateRating = {
       "@type": "AggregateRating",
       ratingValue: averageRating.toString(),
       reviewCount: reviewCount.toString(),
+      bestRating: "5",
+      worstRating: "1",
     }
   }
 
@@ -407,21 +421,6 @@ export default function ProductPage() {
     },
   ]
 
-  if (transformedReviews.length > 0) {
-    productSchema.review = transformedReviews.map((review) => ({
-      "@type": "Review",
-      author: { "@type": "Person", name: review.name },
-      reviewRating: {
-        "@type": "Rating",
-        ratingValue: (review.rating ?? 0).toString(),
-        bestRating: "5",
-        worstRating: "1",
-      },
-      reviewBody: review.comment,
-      datePublished: review.date,
-    }))
-  }
-
   const breadcrumbSchema = {
     "@context": "https://schema.org/",
     "@type": "BreadcrumbList",
@@ -438,9 +437,19 @@ export default function ProductPage() {
         name: "Shop",
         item: `${baseUrl}/shop`,
       },
+      ...(product.category_name && product.category_slug
+        ? [
+            {
+              "@type": "ListItem",
+              position: 3,
+              name: product.category_name,
+              item: `${baseUrl}/shop?category=${product.category_slug}`,
+            },
+          ]
+        : []),
       {
         "@type": "ListItem",
-        position: 3,
+        position: product.category_name && product.category_slug ? 4 : 3,
         name: product.name,
         item: `${baseUrl}/product/${product.slug}`,
       },
@@ -466,6 +475,9 @@ export default function ProductPage() {
     inStock: stockQuantity > 0 || Boolean(product.continue_selling),
     description: product.description || product.short_description || "",
     images: safeImages,
+    imageAlts: product.seo_data?.imageAltTexts || [],
+    faqs: product.seo_data?.faqs || [],
+    internalLinks: product.seo_data?.internalLinks || [],
     specifications: {
       Dimensions: "Standard Size",
       Material: product.material || "Premium Quality",
@@ -518,6 +530,7 @@ export default function ProductPage() {
             <ProductImageGallery
               images={transformedProduct.images}
               productName={transformedProduct.name}
+              imageAlts={transformedProduct.imageAlts}
               onWishlistToggle={handleWishlistToggle}
               isWishlisted={isInWishlist(product.slug)}
               on360ViewClick={() => setShow360View(true)}

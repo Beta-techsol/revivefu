@@ -2,11 +2,15 @@
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Star } from "lucide-react"
+import Link from "next/link"
+import { sanitizeSeoHtmlSafe } from "@/lib/seo/html-sanitizer"
 
 interface ProductTabsProps {
   product: {
     description: string
     specifications: { [key: string]: string }
+    faqs?: { question: string; answer: string }[]
+    internalLinks?: { targetType: string; targetTitle: string; targetUrl: string; anchorText: string }[]
     reviews: {
       id: string
       name: string
@@ -18,19 +22,48 @@ interface ProductTabsProps {
 }
 
 export default function ProductTabs({ product }: ProductTabsProps) {
+  const hasHtmlMarkup = /<(h2|h3|h4|p|ul|ol|li|strong|em|br|a)\b/i.test(product.description || "")
+  const faqs = Array.isArray(product.faqs) ? product.faqs : []
+  const internalLinks = Array.isArray(product.internalLinks) ? product.internalLinks : []
+
   return (
     <div className="mt-16">
       <Tabs defaultValue="description" className="w-full">
-        <TabsList className="grid w-full grid-cols-3 mb-8">
+        <TabsList className={`grid w-full ${faqs.length > 0 ? "grid-cols-4" : "grid-cols-3"} mb-8`}>
           <TabsTrigger value="description">Description</TabsTrigger>
           <TabsTrigger value="specifications">Additional Information</TabsTrigger>
+          {faqs.length > 0 && <TabsTrigger value="faqs">FAQs ({faqs.length})</TabsTrigger>}
           <TabsTrigger value="reviews">Customer Reviews ({product.reviews?.length || 0})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="description" className="space-y-6">
-          <div className="prose max-w-none">
-            <p className="text-gray-600 leading-relaxed">{product.description}</p>
-          </div>
+          {hasHtmlMarkup ? (
+            <div
+              className="prose max-w-none text-gray-600 leading-relaxed space-y-3 [&_h2]:text-xl [&_h2]:font-bold [&_h2]:text-gray-900 [&_h2]:mt-5 [&_h3]:text-lg [&_h3]:font-semibold [&_h3]:text-gray-900 [&_h3]:mt-4 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
+              dangerouslySetInnerHTML={{ __html: sanitizeSeoHtmlSafe(product.description) }}
+            />
+          ) : (
+            <div className="prose max-w-none">
+              <p className="text-gray-600 leading-relaxed">{product.description}</p>
+            </div>
+          )}
+
+          {internalLinks.length > 0 && (
+            <div className="pt-4 border-t border-gray-200">
+              <h3 className="text-sm font-semibold text-gray-900 mb-2">Explore Related Office Collections & Guides</h3>
+              <div className="flex flex-wrap gap-4 text-sm">
+                {internalLinks.map((lnk, idx) => (
+                  <Link
+                    key={`${lnk.targetUrl}-${idx}`}
+                    href={lnk.targetUrl}
+                    className="text-[#C53D39] hover:underline font-medium"
+                  >
+                    {lnk.anchorText || lnk.targetTitle}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="specifications" className="space-y-4">
@@ -43,6 +76,17 @@ export default function ProductTabs({ product }: ProductTabsProps) {
             ))}
           </div>
         </TabsContent>
+
+        {faqs.length > 0 && (
+          <TabsContent value="faqs" className="space-y-4">
+            {faqs.map((faq, idx) => (
+              <div key={idx} className="border-b border-gray-200 pb-4">
+                <h3 className="font-semibold text-gray-900 mb-1">{faq.question}</h3>
+                <p className="text-gray-600 leading-relaxed">{faq.answer}</p>
+              </div>
+            ))}
+          </TabsContent>
+        )}
 
         <TabsContent value="reviews" className="space-y-6">
           {product.reviews && product.reviews.length > 0 ? (

@@ -1,0 +1,655 @@
+"use client"
+
+import { useEffect, useState } from "react"
+import {
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  Plug,
+  Save,
+  Settings2,
+  SlidersHorizontal,
+  Unplug,
+  XCircle,
+} from "lucide-react"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
+import type { CategoryNode } from "@/lib/seo/categories"
+import type { IntegrationStatus, SeoSettings } from "@/lib/seo/types"
+
+interface GeminiModelOption {
+  id: string
+  displayName: string
+  freeTierEligible: boolean
+  recommended?: boolean
+  note: string
+}
+
+interface IntegrationsSettingsPanelProps {
+  onSuccess: (msg: string) => void
+  onError: (msg: string) => void
+  onOverviewRefresh: () => Promise<void>
+}
+
+export default function IntegrationsSettingsPanel({
+  onSuccess,
+  onError,
+  onOverviewRefresh,
+}: IntegrationsSettingsPanelProps) {
+  const [loading, setLoading] = useState(true)
+  const [integrations, setIntegrations] = useState<IntegrationStatus[]>([])
+  const [callbackUrl, setCallbackUrl] = useState("")
+  const [gscSiteUrl, setGscSiteUrl] = useState("https://revivefurniture.pk/")
+  const [ga4PropertyId, setGa4PropertyId] = useState("")
+
+  const [models, setModels] = useState<GeminiModelOption[]>([])
+  const [modelNote, setModelNote] = useState("")
+  const [settings, setSettings] = useState<SeoSettings | null>(null)
+  const [allCategories, setAllCategories] = useState<CategoryNode[]>([])
+  const [includedIds, setIncludedIds] = useState<string[]>([])
+
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [copiedCallback, setCopiedCallback] = useState(false)
+
+  const loadAll = async () => {
+    setLoading(true)
+    try {
+      const [intRes, setRes] = await Promise.all([
+        fetch("/api/admin/seo/integrations", { credentials: "include" }),
+        fetch("/api/admin/seo/settings", { credentials: "include" }),
+      ])
+      const intJson = await intRes.json()
+      const setJson = await setRes.json()
+
+      if (intRes.ok && intJson.success) {
+        const list: IntegrationStatus[] = intJson.data.integrations || []
+        setIntegrations(list)
+        setCallbackUrl(intJson.data.callbackUrl || "")
+        const gsc = list.find((i) => i.provider === "gsc")
+        const ga4 = list.find((i) => i.provider === "ga4")
+        if (gsc?.siteUrl) setGscSiteUrl(gsc.siteUrl)
+        if (ga4?.propertyId) setGa4PropertyId(ga4.propertyId)
+      }
+
+      if (setRes.ok && setJson.success) {
+        setSettings(setJson.data.settings)
+        setModels(setJson.data.gemini?.models || [])
+        setModelNote(setJson.data.gemini?.verificationNote || "")
+        setAllCategories(setJson.data.categories?.all || [])
+        setIncludedIds(setJson.data.categories?.includedIds || [])
+      }
+    } catch {
+      onError("Failed to load integration & configuration settings.")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadAll()
+
+    const handleOAuthMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return
+      const payload = event.data
+      if (payload?.type === "SEO_OAUTH_SUCCESS") {
+        onSuccess(payload.message || "Google integration connected successfully.")
+        await loadAll()
+        await onOverviewRefresh()
+      } else if (payload?.type === "SEO_OAUTH_ERROR") {
+        onError(payload.message || "Google OAuth authorization failed.")
+      }
+    }
+
+    window.addEventListener("message", handleOAuthMessage)
+    return () => window.removeEventListener("message", handleOAuthMessage)
+  }, [])
+
+  const runIntegrationAction = async (
+    actionKey: string,
+    body: Record<string, unknown>,
+  ) => {
+    setBusyKey(actionKey)
+    try {
+      const res = await fetch("/api/admin/seo/integrations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(body),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        onError(json.error || "Action failed.")
+        return
+      }
+      onSuccess(json.message || "Completed.")
+      if (json.data?.integrations) {
+        setIntegrations(json.data.integrations)
+      }
+      if (json.data?.models) {
+        setModels(json.data.models)
+        setModelNote(json.data.verificationNote || "")
+      }
+      await onOverviewRefresh()
+    } catch {
+      onError("Network error communicating with integrations endpoint.")
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const startOAuthPopup = async (provider: "gsc" | "ga4") => {
+    setBusyKey(`oauth_${provider}`)
+    try {
+      const res = await fetch(`/api/admin/seo/oauth/url?provider=${provider}`, { credentials: "include" })
+      const json = await res.json()
+      if (!res.ok || !json.success || !json.data?.url) {
+        onError(json.error || `Unable to start ${provider.toUpperCase()} OAuth flow.`)
+        return
+      }
+      const popup = window.open(
+        json.data.url,
+        `revive_seo_oauth_${provider}`,
+        "width=540,height=660,menubar=no,toolbar=no,status=no",
+      )
+      if (!popup) {
+        onError("Popup was blocked by the browser. Please allow popups for this admin domain and retry.")
+      }
+    } catch {
+      onError("Failed to initiate Google OAuth popup.")
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const saveSeoSettings = async () => {
+    if (!settings) return
+    setBusyKey("save_settings")
+    try {
+      const res = await fetch("/api/admin/seo/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          geminiModel: settings.geminiModel,
+          targetCategoryIds: settings.targetCategoryIds,
+          targetCategorySlugs: settings.targetCategorySlugs,
+          excludedCategorySlugs: settings.excludedCategorySlugs,
+          reoptimizeAfterDays: Number(settings.reoptimizeAfterDays),
+          researchCacheHours: Number(settings.researchCacheHours),
+          brandVoiceNotes: settings.brandVoiceNotes,
+          includeBrandInTitle: settings.includeBrandInTitle,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        onError(json.error || "Failed to save SEO settings.")
+        return
+      }
+      setSettings(json.data.settings)
+      setIncludedIds(json.data.categories?.includedIds || [])
+      onSuccess("SEO settings saved successfully.")
+      await onOverviewRefresh()
+    } catch {
+      onError("Network error saving SEO settings.")
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const toggleTargetCategory = (catId: string, checked: boolean) => {
+    if (!settings) return
+    const current = new Set(settings.targetCategoryIds)
+    if (checked) {
+      current.add(catId)
+    } else {
+      current.delete(catId)
+    }
+    setSettings({ ...settings, targetCategoryIds: Array.from(current) })
+  }
+
+  const copyCallback = async () => {
+    try {
+      await navigator.clipboard.writeText(callbackUrl)
+      setCopiedCallback(true)
+      setTimeout(() => setCopiedCallback(false), 1500)
+    } catch {
+      onError("Unable to copy callback URL.")
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="py-12 flex items-center justify-center gap-2 text-sm text-gray-500">
+        <Loader2 className="w-4 h-4 animate-spin text-[#C53D39]" />
+        Loading integrations and configuration...
+      </div>
+    )
+  }
+
+  const gsc = integrations.find((i) => i.provider === "gsc")
+  const ga4 = integrations.find((i) => i.provider === "ga4")
+  const gemini = integrations.find((i) => i.provider === "gemini")
+
+  return (
+    <div className="space-y-6">
+      {/* OAuth Callback URI Reference */}
+      {callbackUrl && (
+        <Alert className="bg-blue-50/70 border-blue-200 text-blue-950">
+          <KeyRound className="h-4 w-4 text-blue-700" />
+          <AlertTitle className="text-xs font-semibold">Google OAuth Authorized Redirect URI</AlertTitle>
+          <AlertDescription className="text-xs flex flex-wrap items-center justify-between gap-2 mt-1">
+            <span>
+              Register this exact redirect URI in Google Cloud Console for Search Console &amp; GA4 OAuth clients:{" "}
+              <code className="bg-white px-1.5 py-0.5 rounded border border-blue-200 font-mono text-[11px]">
+                {callbackUrl}
+              </code>
+            </span>
+            <Button variant="outline" size="sm" onClick={copyCallback} className="h-7 text-xs bg-white">
+              <Copy className="w-3 h-3 mr-1" />
+              {copiedCallback ? "Copied" : "Copy URI"}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Section 6 & 7: GSC + GA4 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Google Search Console */}
+        <Card className="border-gray-200 shadow-sm">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-base font-montserrat flex items-center gap-2">
+                <Plug className="w-4 h-4 text-[#C53D39]" />
+                Google Search Console
+              </CardTitle>
+              <Badge
+                variant="outline"
+                className={gsc?.connected ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-gray-50 text-gray-600"}
+              >
+                {gsc?.connected ? "Connected" : gsc?.configured ? "OAuth Client Ready" : "Env Vars Needed"}
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              Reads real clicks, impressions, CTR, average position, and page queries via <code className="bg-gray-100 px-1 rounded">webmasters.readonly</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="gsc-site-url" className="text-xs">
+                Verified Search Console Property URL
+              </Label>
+              <div className="flex gap-2">
+                <Input
+                  id="gsc-site-url"
+                  value={gscSiteUrl}
+                  onChange={(e) => setGscSiteUrl(e.target.value)}
+                  placeholder="https://revivefurniture.pk/ or sc-domain:revivefurniture.pk"
+                  className="text-xs"
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busyKey !== null}
+                  onClick={() => runIntegrationAction("save_gsc", { action: "update_config", provider: "gsc", siteUrl: gscSiteUrl })}
+                >
+                  Save
+                </Button>
+              </div>
+            </div>
+
+            <div className="text-xs text-gray-600 space-y-1 bg-gray-50 border border-gray-200 rounded-md p-3">
+              <p>
+                <strong>Client Credentials:</strong>{" "}
+                {gsc?.envReady?.clientId && gsc?.envReady?.clientSecret ? (
+                  <span className="text-emerald-700 font-medium">Configured in server env</span>
+                ) : (
+                  <span className="text-amber-700">Set GOOGLE_SEARCH_CONSOLE_CLIENT_ID &amp; SECRET in Secrets</span>
+                )}
+              </p>
+              {gsc?.accountEmail && (
+                <p>
+                  <strong>Account:</strong> {gsc.accountEmail}
+                </p>
+              )}
+              {gsc?.lastError && (
+                <p className="text-red-600">
+                  <strong>Last Error:</strong> {gsc.lastError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                onClick={() => startOAuthPopup("gsc")}
+                disabled={busyKey !== null || !gsc?.configured}
+                className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
+              >
+                <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                Connect Google Search Console
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyKey !== null}
+                onClick={() => runIntegrationAction("test_gsc", { action: "test_gsc" })}
+              >
+                {busyKey === "test_gsc" ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null}
+                Test Connection
+              </Button>
+              {gsc?.source === "oauth_db" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busyKey !== null}
+                  onClick={() => runIntegrationAction("disc_gsc", { action: "disconnect", provider: "gsc" })}
+                  className="text-red-600 border-red-200"
+                >
+                  <Unplug className="w-3.5 h-3.5 mr-1" />
+                  Disconnect
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Google Analytics 4 */}
+        <Card className="border-gray-200 shadow-sm">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-base font-montserrat flex items-center gap-2">
+                <Plug className="w-4 h-4 text-[#C53D39]" />
+                Google Analytics 4 (GA4)
+              </CardTitle>
+              <Badge
+                variant="outline"
+                className={ga4?.connected ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-gray-50 text-gray-600"}
+              >
+                {ga4?.connected ? "Connected" : ga4?.configured ? "OAuth Client Ready" : "Env Vars Needed"}
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              Supplementary organic landing page sessions, engagement rate, and conversions via <code className="bg-gray-100 px-1 rounded">analytics.readonly</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="ga4-prop-id" className="text-xs">
+                Numeric GA4 Property ID
+              </Label>
+              <div className="flex gap-2">
+                <Input
+                  id="ga4-prop-id"
+                  value={ga4PropertyId}
+                  onChange={(e) => setGa4PropertyId(e.target.value)}
+                  placeholder="e.g. 412345678"
+                  className="text-xs tabular-nums"
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busyKey !== null}
+                  onClick={() => runIntegrationAction("save_ga4", { action: "update_config", provider: "ga4", propertyId: ga4PropertyId })}
+                >
+                  Save
+                </Button>
+              </div>
+            </div>
+
+            <div className="text-xs text-gray-600 space-y-1 bg-gray-50 border border-gray-200 rounded-md p-3">
+              <p>
+                <strong>Client Credentials:</strong>{" "}
+                {ga4?.envReady?.clientId && ga4?.envReady?.clientSecret ? (
+                  <span className="text-emerald-700 font-medium">Configured in server env</span>
+                ) : (
+                  <span className="text-amber-700">Set GOOGLE_ANALYTICS_CLIENT_ID &amp; SECRET in Secrets</span>
+                )}
+              </p>
+              {ga4?.accountEmail && (
+                <p>
+                  <strong>Account:</strong> {ga4.accountEmail}
+                </p>
+              )}
+              {ga4?.lastError && (
+                <p className="text-red-600">
+                  <strong>Last Error:</strong> {ga4.lastError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                onClick={() => startOAuthPopup("ga4")}
+                disabled={busyKey !== null || !ga4?.configured}
+                className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
+              >
+                <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                Connect Google Analytics 4
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyKey !== null}
+                onClick={() => runIntegrationAction("test_ga4", { action: "test_ga4" })}
+              >
+                {busyKey === "test_ga4" ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null}
+                Test Connection
+              </Button>
+              {ga4?.source === "oauth_db" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busyKey !== null}
+                  onClick={() => runIntegrationAction("disc_ga4", { action: "disconnect", provider: "ga4" })}
+                  className="text-red-600 border-red-200"
+                >
+                  <Unplug className="w-3.5 h-3.5 mr-1" />
+                  Disconnect
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Section 8: Gemini API Settings (Server-managed secret, free-tier model selector) */}
+      <Card className="border-gray-200 shadow-sm">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base font-montserrat flex items-center gap-2">
+                <Settings2 className="w-4 h-4 text-[#C53D39]" />
+                Gemini API Settings (Free-Tier Ready)
+              </CardTitle>
+              <CardDescription className="text-xs">
+                API key is managed securely on the server via <code className="bg-gray-100 px-1 rounded">GEMINI_API_KEY</code> and never exposed or accepted in browser forms.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              {gemini?.connected ? (
+                <Badge className="bg-emerald-50 text-emerald-800 border-emerald-200" variant="outline">
+                  <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-emerald-600" />
+                  Server Key Configured
+                </Badge>
+              ) : (
+                <Badge className="bg-red-50 text-red-700 border-red-200" variant="outline">
+                  <XCircle className="w-3.5 h-3.5 mr-1 text-red-600" />
+                  GEMINI_API_KEY Missing
+                </Badge>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyKey !== null}
+                onClick={() => runIntegrationAction("test_gemini", { action: "test_gemini" })}
+              >
+                {busyKey === "test_gemini" ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null}
+                Test Gemini API
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {settings && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Active Gemini Model</Label>
+                <Select
+                  value={settings.geminiModel}
+                  onValueChange={(val) => setSettings({ ...settings, geminiModel: val })}
+                >
+                  <SelectTrigger className="bg-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {models.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.displayName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-gray-500">{modelNote}</p>
+              </div>
+              <div className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-md p-3 space-y-1">
+                <p className="font-semibold text-gray-800">Selected Model Details</p>
+                <p>{models.find((m) => m.id === settings.geminiModel)?.note || "Free-tier eligible structured JSON generation."}</p>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Section 9: SEO Configuration */}
+      {settings && (
+        <Card className="border-gray-200 shadow-sm">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base font-montserrat flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-[#C53D39]" />
+              SEO Scope &amp; Editorial Configuration
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Configure target categories (default: Office Furniture &amp; all subcategories), cooldown windows, and editorial tone.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="reopt-days" className="text-xs">
+                  Re-optimization Cooldown (Days)
+                </Label>
+                <Input
+                  id="reopt-days"
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={settings.reoptimizeAfterDays}
+                  onChange={(e) =>
+                    setSettings({ ...settings, reoptimizeAfterDays: Number.parseInt(e.target.value || "90", 10) })
+                  }
+                  className="tabular-nums"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="cache-hours" className="text-xs">
+                  Research Cache Duration (Hours)
+                </Label>
+                <Input
+                  id="cache-hours"
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={settings.researchCacheHours}
+                  onChange={(e) =>
+                    setSettings({ ...settings, researchCacheHours: Number.parseInt(e.target.value || "24", 10) })
+                  }
+                  className="tabular-nums"
+                />
+              </div>
+
+              <div className="flex items-center justify-between border border-gray-200 rounded-md px-3 py-2 mt-5">
+                <div>
+                  <Label htmlFor="brand-title-switch" className="text-xs font-medium">
+                    Include Brand in SEO Title
+                  </Label>
+                  <p className="text-[11px] text-gray-500">Appends Revive Furniture when natural</p>
+                </div>
+                <Switch
+                  id="brand-title-switch"
+                  checked={settings.includeBrandInTitle}
+                  onCheckedChange={(checked) => setSettings({ ...settings, includeBrandInTitle: checked })}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs">
+                Root Category Filter (Leave empty to auto-detect Office Furniture tree dynamically · Currently active IDs:{" "}
+                {includedIds.length})
+              </Label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 border border-gray-200 rounded-md p-3 bg-gray-50/50">
+                {allCategories.map((cat) => {
+                  const checked = settings.targetCategoryIds.includes(cat.id)
+                  const isCurrentlyIncluded = includedIds.includes(cat.id)
+                  return (
+                    <label
+                      key={cat.id}
+                      className="flex items-center gap-2 text-xs text-gray-800 cursor-pointer py-1"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={(val) => toggleTargetCategory(cat.id, Boolean(val))}
+                      />
+                      <span className={isCurrentlyIncluded ? "font-semibold text-[#C53D39]" : ""}>
+                        {cat.name}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="brand-voice" className="text-xs">
+                Brand Voice &amp; Accuracy Notes
+              </Label>
+              <Textarea
+                id="brand-voice"
+                rows={3}
+                value={settings.brandVoiceNotes}
+                onChange={(e) => setSettings({ ...settings, brandVoiceNotes: e.target.value })}
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <Button
+                onClick={saveSeoSettings}
+                disabled={busyKey !== null}
+                className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
+              >
+                {busyKey === "save_settings" ? (
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                ) : (
+                  <Save className="w-4 h-4 mr-2" />
+                )}
+                Save SEO Configuration
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  )
+}

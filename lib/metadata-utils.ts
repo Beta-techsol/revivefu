@@ -107,39 +107,50 @@ export function generateProductMetadata(product: {
   price?: number | null
   image?: string | null
   category?: string | null
+  metaTitle?: string | null
+  metaDescription?: string | null
+  keywords?: string[] | null
+  canonicalUrl?: string | null
 }): Metadata {
   const safeName = (product.name || "Furniture Product").trim()
   const safePrice = Number.isFinite(Number(product.price)) ? Number(product.price) : 0
   const rawDescription = (product.description || "").trim()
   const shortSnippet = rawDescription
-    ? rawDescription.substring(0, 80) + (rawDescription.length > 80 ? "..." : "")
+    ? rawDescription.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().substring(0, 80) +
+      (rawDescription.length > 80 ? "..." : "")
     : "Crafted for lasting comfort and style"
   const safeCategory = (product.category || "Furniture").trim()
   const safeImage = normalizeMetaImageUrl(product.image)
 
-  const title = `${safeName} Online - Rs. ${safePrice} | Revive Furniture Pakistan`
-  const description = `Buy ${safeName} online at Revive Furniture Pakistan. ${shortSnippet} Fast delivery to Lahore, Karachi, Islamabad.`
-  const keywords = [
-    safeName,
-    `${safeName} Pakistan`,
-    `buy ${safeName}`,
-    safeCategory,
-    `${safeCategory} Pakistan`,
-    "furniture Pakistan",
-  ]
+  const defaultTitle = `${safeName} Online - Rs. ${safePrice} | Revive Furniture Pakistan`
+  const defaultDescription = `Buy ${safeName} online at Revive Furniture Pakistan. ${shortSnippet} Fast delivery to Lahore, Karachi, Islamabad.`
+
+  const title = product.metaTitle && product.metaTitle.trim() ? product.metaTitle.trim() : defaultTitle
+  const description =
+    product.metaDescription && product.metaDescription.trim()
+      ? generateMetaDescription(product.metaDescription.trim(), 165)
+      : generateMetaDescription(defaultDescription)
+  const keywords =
+    Array.isArray(product.keywords) && product.keywords.length > 0
+      ? product.keywords.filter(Boolean)
+      : [safeName, `${safeName} Pakistan`, `buy ${safeName}`, safeCategory, `${safeCategory} Pakistan`, "furniture Pakistan"]
+  const canonicalUrl =
+    product.canonicalUrl && product.canonicalUrl.trim()
+      ? product.canonicalUrl.trim()
+      : `${seoConfig.baseUrl}/product/${product.slug}`
 
   return {
     title,
-    description: generateMetaDescription(description),
+    description,
     keywords: generateKeywordString(keywords),
     metadataBase: new URL(seoConfig.baseUrl),
     alternates: {
-      canonical: `${seoConfig.baseUrl}/product/${product.slug}`,
+      canonical: canonicalUrl,
     },
     openGraph: {
       title,
-      description: generateMetaDescription(description),
-      url: `${seoConfig.baseUrl}/product/${product.slug}`,
+      description,
+      url: canonicalUrl,
       siteName: seoConfig.siteName,
       images: [
         {
@@ -155,7 +166,7 @@ export function generateProductMetadata(product: {
     twitter: {
       card: "summary_large_image",
       title,
-      description: generateMetaDescription(description),
+      description,
       images: [safeImage],
     },
   }

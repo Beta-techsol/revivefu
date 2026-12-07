@@ -1,7 +1,7 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { Search, Filter, Plus, Eye, Edit, Trash2, ChevronDown, RefreshCw } from "lucide-react"
+import { useState, useEffect, useCallback, useRef } from "react"
+import { Search, Filter, Plus, Eye, Edit, Trash2, ChevronDown, RefreshCw, X, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -31,15 +31,40 @@ interface Product {
   track_quantity?: boolean
 }
 
+interface CategoryOption {
+  id: string
+  name: string
+  slug: string
+}
+
+interface QueryState {
+  page: number
+  limit: number
+  category: string
+  status: string
+  search: string
+}
+
+const DEFAULT_QUERY: QueryState = {
+  page: 1,
+  limit: 12,
+  category: "all",
+  status: "all",
+  search: "",
+}
+
 export default function AdminProductsPage() {
-  const [searchTerm, setSearchTerm] = useState("")
-  const [categoryFilter, setCategoryFilter] = useState("all")
+  const [searchInput, setSearchInput] = useState("")
+  const [query, setQuery] = useState<QueryState>(DEFAULT_QUERY)
+  const [categories, setCategories] = useState<CategoryOption[]>([])
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid")
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
   const [deleteProductId, setDeleteProductId] = useState<string | null>(null)
   const [products, setProducts] = useState<Product[]>([])
-  const [loading, setLoading] = useState(true)
+  const [initialLoading, setInitialLoading] = useState(true)
+  const [isFetching, setIsFetching] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [refreshNonce, setRefreshNonce] = useState(0)
   const [pagination, setPagination] = useState({
     page: 1,
     limit: 12,
@@ -47,81 +72,133 @@ export default function AdminProductsPage() {
     pages: 0,
   })
   const { toast } = useToast()
-
-  const fetchProducts = async (showRefreshLoader = false) => {
-    if (showRefreshLoader) {
-      setRefreshing(true)
-    } else {
-      setLoading(true)
-    }
-
-    try {
-      const params = new URLSearchParams({
-        page: pagination.page.toString(),
-        limit: pagination.limit.toString(),
-      })
-
-      if (categoryFilter !== "all") {
-        params.append("category", categoryFilter)
-      }
-
-      if (searchTerm) {
-        params.append("search", searchTerm)
-      }
-
-      console.log("Fetching products with URL:", `/api/admin/products?${params}`)
-
-      const response = await fetch(`/api/admin/products?${params}`, { cache: "no-store" })
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
-      }
-
-      const result = await response.json()
-
-      console.log("API Response:", result)
-
-      if (result.success) {
-        const productsData = result.data || []
-        console.log("Products data:", productsData)
-        setProducts(productsData)
-
-        // Fix pagination - ensure we have proper pagination data
-        const paginationData = result.pagination || {
-          page: pagination.page,
-          limit: pagination.limit,
-          total: productsData.length,
-          pages: Math.ceil(productsData.length / pagination.limit),
-        }
-        setPagination(paginationData)
-
-        if (productsData.length === 0) {
-          console.log("No products found in response")
-        }
-      } else {
-        console.error("API Error:", result.error)
-        toast({
-          title: "Error",
-          description: result.error || "Failed to fetch products",
-          variant: "destructive",
-        })
-      }
-    } catch (error) {
-      console.error("Error fetching products:", error)
-      toast({
-        title: "Error",
-        description: `Failed to fetch products: ${error instanceof Error ? error.message : "Unknown error"}`,
-        variant: "destructive",
-      })
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }
+  const abortControllerRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
-    fetchProducts()
-  }, [pagination.page, categoryFilter, searchTerm])
+    let active = true
+    const loadCategories = async () => {
+      try {
+        const res = await fetch("/api/admin/categories", { cache: "no-store" })
+        if (!res.ok) return
+        const result = await res.json()
+        if (active && result.success && Array.isArray(result.data)) {
+          setCategories(
+            result.data.map((c: any) => ({
+              id: String(c.id),
+              name: String(c.name || ""),
+              slug: String(c.slug || ""),
+            })),
+          )
+        }
+      } catch {
+        // Keep graceful fallback if categories fetch fails
+      }
+    }
+    loadCategories()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Debounce search input without resetting page prematurely or unmounting the input
+  useEffect(() => {
+    const trimmed = searchInput.trim()
+    if (trimmed === query.search) return
+    const timer = setTimeout(() => {
+      setQuery((prev) => (prev.search === trimmed ? prev : { ...prev, search: trimmed, page: 1 }))
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [searchInput, query.search])
+
+  const fetchProducts = useCallback(
+    async (currentQuery: QueryState, showRefreshLoader = false) => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+      const controller = new AbortController()
+      abortControllerRef.current = controller
+
+      if (showRefreshLoader) {
+        setRefreshing(true)
+      }
+      setIsFetching(true)
+
+      try {
+        const params = new URLSearchParams({
+          page: currentQuery.page.toString(),
+          limit: currentQuery.limit.toString(),
+        })
+
+        if (currentQuery.category !== "all") {
+          params.append("category", currentQuery.category)
+        }
+
+        if (currentQuery.status !== "all") {
+          params.append("status", currentQuery.status)
+        }
+
+        if (currentQuery.search) {
+          params.append("search", currentQuery.search)
+        }
+
+        const response = await fetch(`/api/admin/products?${params}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        })
+
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`)
+        }
+
+        const result = await response.json()
+
+        if (result.success) {
+          const productsData = result.data || []
+          setProducts(productsData)
+
+          const paginationData = result.pagination || {
+            page: currentQuery.page,
+            limit: currentQuery.limit,
+            total: productsData.length,
+            pages: Math.ceil(productsData.length / currentQuery.limit),
+          }
+          setPagination(paginationData)
+        } else {
+          toast({
+            title: "Error",
+            description: result.error || "Failed to fetch products",
+            variant: "destructive",
+          })
+        }
+      } catch (error: any) {
+        if (error?.name === "AbortError") {
+          return
+        }
+        console.error("Error fetching products:", error)
+        toast({
+          title: "Error",
+          description: `Failed to fetch products: ${error instanceof Error ? error.message : "Unknown error"}`,
+          variant: "destructive",
+        })
+      } finally {
+        if (!controller.signal.aborted) {
+          setInitialLoading(false)
+          setIsFetching(false)
+          setRefreshing(false)
+        }
+      }
+    },
+    [toast],
+  )
+
+  useEffect(() => {
+    fetchProducts(query, refreshNonce > 0)
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+    }
+  }, [query, refreshNonce, fetchProducts])
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -146,6 +223,10 @@ export default function AdminProductsPage() {
 
       if (result.success) {
         setProducts((prev) => prev.filter((product) => product.id !== productId))
+        setPagination((prev) => ({
+          ...prev,
+          total: Math.max(0, prev.total - 1),
+        }))
         setDeleteProductId(null)
 
         toast({
@@ -168,22 +249,37 @@ export default function AdminProductsPage() {
     }
   }
 
-  const handleSearch = (value: string) => {
-    setSearchTerm(value)
-    setPagination((prev) => ({ ...prev, page: 1 }))
+  const handleSearchChange = (value: string) => {
+    setSearchInput(value)
+    if (value.trim() === "") {
+      setQuery((prev) => (prev.search === "" && prev.page === 1 ? prev : { ...prev, search: "", page: 1 }))
+    }
+  }
+
+  const handleSearchImmediate = () => {
+    const trimmed = searchInput.trim()
+    setQuery((prev) => ({ ...prev, search: trimmed, page: 1 }))
   }
 
   const handleCategoryFilter = (category: string) => {
-    setCategoryFilter(category)
-    setPagination((prev) => ({ ...prev, page: 1 }))
+    setQuery((prev) => ({ ...prev, category, page: 1 }))
+  }
+
+  const handleStatusFilter = (status: string) => {
+    setQuery((prev) => ({ ...prev, status, page: 1 }))
+  }
+
+  const handleClearFilters = () => {
+    setSearchInput("")
+    setQuery(DEFAULT_QUERY)
   }
 
   const handleRefresh = () => {
-    fetchProducts(true)
+    setRefreshNonce((n) => n + 1)
   }
 
   const handlePageChange = (newPage: number) => {
-    setPagination((prev) => ({ ...prev, page: newPage }))
+    setQuery((prev) => ({ ...prev, page: Math.max(1, newPage) }))
   }
 
   const getProductImage = (product: Product) => {
@@ -210,7 +306,17 @@ export default function AdminProductsPage() {
     return Array.isArray(product.tags) ? product.tags.join(", ") : ""
   }
 
-  if (loading) {
+  const hasActiveFilters = Boolean(searchInput.trim() || query.search || query.category !== "all" || query.status !== "all")
+
+  const selectedCategoryLabel =
+    query.category === "all"
+      ? "All"
+      : categories.find((c) => c.slug === query.category || c.id === query.category)?.name || query.category
+
+  const selectedStatusLabel =
+    query.status === "all" ? "All" : query.status.charAt(0).toUpperCase() + query.status.slice(1)
+
+  if (initialLoading) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center">
@@ -228,15 +334,18 @@ export default function AdminProductsPage() {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
           <div className="flex-1">
             <h1 className="text-3xl font-bold text-gray-900 font-montserrat mb-2">Products Management</h1>
-            <p className="text-gray-600 font-poppins">Manage your product inventory ({pagination.total} products)</p>
+            <p className="text-gray-600 font-poppins">
+              Manage your product inventory ({pagination.total} {pagination.total === 1 ? "product" : "products"}
+              {hasActiveFilters ? " matching current filters" : ""})
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <BulkContinueSellingManager onSuccess={() => fetchProducts(true)} />
+            <BulkContinueSellingManager onSuccess={handleRefresh} />
             <Button
               onClick={handleRefresh}
               variant="outline"
               size="lg"
-              disabled={refreshing}
+              disabled={refreshing || isFetching}
               className="bg-white hover:bg-gray-50"
             >
               <RefreshCw className={`w-4 h-4 mr-2 ${refreshing ? "animate-spin" : ""}`} />
@@ -258,35 +367,98 @@ export default function AdminProductsPage() {
         {/* Filters and Search */}
         <Card className="mb-6 shadow-sm">
           <CardContent className="p-6">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between space-y-4 md:space-y-0 md:space-x-4">
-              <div className="flex flex-col sm:flex-row space-y-4 sm:space-y-0 sm:space-x-4 flex-1">
-                <div className="relative flex-1 max-w-md">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between space-y-4 lg:space-y-0 lg:space-x-4">
+              <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3 flex-1">
+                <div className="relative flex-1 min-w-[220px] max-w-md">
                   <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
                   <input
                     type="text"
-                    placeholder="Search products, SKU, tags..."
-                    value={searchTerm}
-                    onChange={(e) => handleSearch(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C53D39] focus:border-transparent font-poppins"
+                    placeholder="Search name, SKU, ID, brand, category..."
+                    value={searchInput}
+                    onChange={(e) => handleSearchChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault()
+                        handleSearchImmediate()
+                      }
+                    }}
+                    className="w-full pl-10 pr-9 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C53D39] focus:border-transparent font-poppins"
                   />
+                  {searchInput && (
+                    <button
+                      type="button"
+                      onClick={() => handleSearchChange("")}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
 
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="outline" className="flex items-center space-x-2 bg-white hover:bg-gray-50">
                       <Filter className="w-4 h-4" />
-                      <span>Category: {categoryFilter === "all" ? "All" : categoryFilter}</span>
+                      <span>Category: {selectedCategoryLabel}</span>
+                      <ChevronDown className="w-4 h-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent className="max-h-72 overflow-y-auto">
+                    <DropdownMenuItem onClick={() => handleCategoryFilter("all")}>All</DropdownMenuItem>
+                    {categories.length > 0 ? (
+                      categories.map((cat) => (
+                        <DropdownMenuItem key={cat.id} onClick={() => handleCategoryFilter(cat.slug || cat.id)}>
+                          {cat.name}
+                        </DropdownMenuItem>
+                      ))
+                    ) : (
+                      <>
+                        <DropdownMenuItem onClick={() => handleCategoryFilter("living-room")}>Living Room</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => handleCategoryFilter("bed-room")}>Bed Room</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => handleCategoryFilter("dining")}>Dining &amp; Kitchen</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => handleCategoryFilter("office")}>Office</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => handleCategoryFilter("chairs-stools")}>Chairs &amp; Stools</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => handleCategoryFilter("home-decor")}>Home Decor</DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" className="flex items-center space-x-2 bg-white hover:bg-gray-50">
+                      <Filter className="w-4 h-4" />
+                      <span>Status: {selectedStatusLabel}</span>
                       <ChevronDown className="w-4 h-4" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent>
-                    <DropdownMenuItem onClick={() => handleCategoryFilter("all")}>All</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleCategoryFilter("living-room")}>Living Room</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleCategoryFilter("bedroom")}>Bedroom</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleCategoryFilter("dining-room")}>Dining Room</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleCategoryFilter("office")}>Office</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => handleStatusFilter("all")}>All</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => handleStatusFilter("active")}>Active</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => handleStatusFilter("draft")}>Draft</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => handleStatusFilter("archived")}>Archived</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
+
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={handleClearFilters}
+                    className="text-gray-600 hover:text-gray-900"
+                  >
+                    <X className="w-4 h-4 mr-1" />
+                    Clear Filters
+                  </Button>
+                )}
+
+                {isFetching && (
+                  <div className="flex items-center text-xs text-gray-500 font-poppins">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5 text-[#C53D39]" />
+                    Updating...
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center space-x-2">
@@ -318,19 +490,13 @@ export default function AdminProductsPage() {
               </div>
               <h3 className="text-xl font-semibold text-gray-900 mb-2">No products found</h3>
               <p className="text-gray-600 mb-6">
-                {searchTerm || categoryFilter !== "all"
+                {hasActiveFilters
                   ? "Try adjusting your search or filters."
                   : "Get started by creating your first product."}
               </p>
               <div className="flex gap-3 justify-center">
-                {(searchTerm || categoryFilter !== "all") && (
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setSearchTerm("")
-                      setCategoryFilter("all")
-                    }}
-                  >
+                {hasActiveFilters && (
+                  <Button variant="outline" onClick={handleClearFilters}>
                     Clear Filters
                   </Button>
                 )}
@@ -534,7 +700,7 @@ export default function AdminProductsPage() {
               <Button
                 variant="outline"
                 onClick={() => handlePageChange(pagination.page - 1)}
-                disabled={pagination.page === 1}
+                disabled={pagination.page <= 1 || isFetching}
                 className="bg-white"
               >
                 Previous
@@ -557,6 +723,7 @@ export default function AdminProductsPage() {
                     key={page}
                     variant={page === pagination.page ? "default" : "outline"}
                     onClick={() => handlePageChange(page)}
+                    disabled={isFetching}
                     className={page === pagination.page ? "bg-[#C53D39] hover:bg-[#B12E2A]" : "bg-white"}
                   >
                     {page}
@@ -567,7 +734,7 @@ export default function AdminProductsPage() {
               <Button
                 variant="outline"
                 onClick={() => handlePageChange(pagination.page + 1)}
-                disabled={pagination.page === pagination.pages}
+                disabled={pagination.page >= pagination.pages || isFetching}
                 className="bg-white"
               >
                 Next

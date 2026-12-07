@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 interface ProductImageGalleryProps {
   images: string[]
   productName: string
-  imageAlts?: Array<{ imageUrl: string; altText: string }>
+  imageAlts?: Array<{ imageUrl: string; altText: string; title?: string; description?: string }>
   onWishlistToggle?: () => void
   isWishlisted?: boolean
   on360ViewClick?: () => void
@@ -38,10 +38,12 @@ export default function ProductImageGallery({
     return safeImages[index] || "/placeholder.svg"
   }
 
-  const getAlt = (index: number, fallback: string) => {
+  const getImageMeta = (index: number, fallbackAlt: string) => {
     const url = safeImages[index]
     const matched = imageAlts?.find((a) => a.imageUrl === url) || imageAlts?.[index]
-    return matched?.altText && matched.altText.trim().length > 0 ? matched.altText : fallback
+    const alt = matched?.altText && matched.altText.trim().length > 0 ? matched.altText.trim() : fallbackAlt
+    const title = matched?.title && matched.title.trim().length > 0 ? matched.title.trim() : undefined
+    return { alt, title }
   }
 
   const scrollThumbnails = (direction: "up" | "down") => {
@@ -53,6 +55,7 @@ export default function ProductImageGallery({
   }
 
   const activeIndex = selectedImage < safeImages.length ? selectedImage : 0
+  const activeMeta = getImageMeta(activeIndex, productName)
 
   return (
     <div className="flex gap-4">
@@ -71,6 +74,7 @@ export default function ProductImageGallery({
         <div className="flex flex-col gap-2 h-96 overflow-hidden">
           {safeImages.slice(thumbnailStartIndex, thumbnailStartIndex + visibleThumbnails).map((_, index) => {
             const actualIndex = thumbnailStartIndex + index
+            const thumbMeta = getImageMeta(actualIndex, `${productName} view ${actualIndex + 1}`)
             return (
               <button
                 key={actualIndex}
@@ -84,7 +88,8 @@ export default function ProductImageGallery({
               >
                 <SmartImage
                   src={getSrc(actualIndex)}
-                  alt={getAlt(actualIndex, `${productName} view ${actualIndex + 1}`)}
+                  alt={thumbMeta.alt}
+                  title={thumbMeta.title}
                   fill
                   sizes="64px"
                   className="object-cover"
@@ -111,7 +116,8 @@ export default function ProductImageGallery({
         <div className="relative aspect-square rounded-xl overflow-hidden bg-gray-50">
           <SmartImage
             src={getSrc(activeIndex)}
-            alt={getAlt(activeIndex, productName)}
+            alt={activeMeta.alt}
+            title={activeMeta.title}
             fill
             sizes="(max-width: 1024px) 100vw, 50vw"
             className="object-cover"

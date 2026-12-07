@@ -30,7 +30,7 @@ interface SeoProgressTrackerProps {
   productName?: string | null
   productSlug?: string | null
   checkingStatus?: boolean
-  onRetry?: () => void
+  onRetry?: (retryRunId?: string | null) => void
   onCheckStatus?: () => void
   onOpenReview?: () => void
   onDismiss?: () => void
@@ -315,12 +315,12 @@ export default function SeoProgressTracker({
             {isFailed && progress.safeToRetry && onRetry && (
               <Button
                 size="sm"
-                onClick={onRetry}
+                onClick={() => onRetry(progress.runId)}
                 disabled={checkingStatus}
                 className="bg-[#C53D39] hover:bg-[#b0322e] text-white font-semibold"
               >
                 <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                Retry Safely
+                {progress.runId ? "Retry Failed Stage (Checkpoint)" : "Retry Safely"}
               </Button>
             )}
             {!isRunning && onDismiss && (
@@ -539,6 +539,24 @@ export default function SeoProgressTracker({
                     {formatGa4Label(progress.telemetry.ga4Status)}
                   </dd>
                 </div>
+
+                {progress.telemetry.serpStatus && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-gray-600">SERP Signals</dt>
+                    <dd className="font-medium text-gray-800 text-right">
+                      {progress.telemetry.serpStatus === "available" ? "Live (Serper)" : "Unavailable (Honest)"}
+                    </dd>
+                  </div>
+                )}
+
+                {progress.telemetry.resumedFromStage && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-gray-600">Checkpoint Resume</dt>
+                    <dd className="font-medium text-emerald-700 text-right">
+                      From {progress.telemetry.resumedFromStage}
+                    </dd>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-gray-600">Autocomplete Calls</dt>

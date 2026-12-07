@@ -13,6 +13,7 @@ import { useCart } from "@/hooks/use-cart"
 import { useToast } from "@/hooks/use-toast"
 import { useWishlist } from "@/hooks/use-wishlist"
 import { useCompare } from "@/hooks/use-compare"
+import { buildValidatedFaqJsonLd } from "@/lib/seo/technical-audit"
 
 // --- Types ---
 interface Product {
@@ -49,8 +50,10 @@ interface Product {
   rating?: number
   reviews?: number
   seo_data?: {
-    imageAltTexts?: Array<{ imageUrl: string; altText: string }>
+    canonicalUrl?: string | null
+    imageAltTexts?: Array<{ imageUrl: string; altText: string; title?: string; description?: string }>
     faqs?: Array<{ question: string; answer: string }>
+    relatedSearchTerms?: string[]
     internalLinks?: Array<{ targetType: string; targetTitle: string; targetUrl: string; anchorText: string }>
   } | null
 }
@@ -301,34 +304,43 @@ export default function ProductPage() {
   const breadcrumbItems = [
     { label: "Shop", href: "/shop" },
     ...(product.category_name && product.category_slug
-      ? [{ label: product.category_name, href: `/shop?category=${product.category_slug}` }]
+      ? [{ label: product.category_name, href: `/category/${encodeURIComponent(product.category_slug)}` }]
       : []),
     { label: product.name },
   ]
 
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const canonicalUrl = product.seo_data?.canonicalUrl?.trim() || `${baseUrl}/product/${product.slug}`
 
   const plainSchemaDescription = (product.description || product.short_description || product.name || "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim()
 
+  const absoluteImages = safeImages.map((img) =>
+    img.startsWith("http://") || img.startsWith("https://")
+      ? img
+      : `${baseUrl}${img.startsWith("/") ? img : `/${img}`}`,
+  )
+
   const productSchema: any = {
     "@context": "https://schema.org/",
     "@type": "Product",
     name: product.name,
     sku: product.sku || undefined,
-    url: `${baseUrl}/product/${product.slug}`,
-    image: safeImages,
+    url: canonicalUrl,
+    image: absoluteImages,
     description: plainSchemaDescription,
     brand: {
       "@type": "Brand",
       name: product.brand || "Revive Furniture",
     },
     ...(product.category_name ? { category: product.category_name } : {}),
+    ...(product.material ? { material: product.material } : {}),
+    ...(product.color ? { color: product.color } : {}),
     offers: {
       "@type": "Offer",
-      url: `${baseUrl}/product/${product.slug}`,
+      url: canonicalUrl,
       priceCurrency: "PKR",
       price: product.price ?? 0,
       availability: (stockQuantity > 0 || Boolean(product.continue_selling))
@@ -443,7 +455,7 @@ export default function ProductPage() {
               "@type": "ListItem",
               position: 3,
               name: product.category_name,
-              item: `${baseUrl}/shop?category=${product.category_slug}`,
+              item: `${baseUrl}/category/${encodeURIComponent(product.category_slug)}`,
             },
           ]
         : []),
@@ -451,12 +463,13 @@ export default function ProductPage() {
         "@type": "ListItem",
         position: product.category_name && product.category_slug ? 4 : 3,
         name: product.name,
-        item: `${baseUrl}/product/${product.slug}`,
+        item: canonicalUrl,
       },
     ],
   }
 
-  const combinedSchema = [productSchema, breadcrumbSchema]
+  const faqSchema = buildValidatedFaqJsonLd(product.seo_data?.faqs || [])
+  const combinedSchema = [productSchema, breadcrumbSchema, ...(faqSchema ? [faqSchema] : [])]
 
   const transformedProduct = {
     id: product.id,
@@ -466,7 +479,6 @@ export default function ProductPage() {
     originalPrice: product.compare_price,
     rating: averageRating,
     average_rating: averageRating,
-    reviews: reviewCount,
     review_count: reviewCount,
     colors: [{ name: product.color || "Default", value: "#36454F" }],
     sizes: [] as string[],
@@ -478,6 +490,7 @@ export default function ProductPage() {
     imageAlts: product.seo_data?.imageAltTexts || [],
     faqs: product.seo_data?.faqs || [],
     internalLinks: product.seo_data?.internalLinks || [],
+    relatedSearchTerms: product.seo_data?.relatedSearchTerms || [],
     specifications: {
       Dimensions: "Standard Size",
       Material: product.material || "Premium Quality",

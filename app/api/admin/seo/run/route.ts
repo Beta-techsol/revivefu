@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    let body: { reoptimizeProductId?: string | null } = {}
+    let body: { reoptimizeProductId?: string | null; retryRunId?: string | null } = {}
     try {
       body = await request.json()
     } catch {
@@ -35,6 +35,7 @@ export async function POST(request: NextRequest) {
     const result = await runDailySeoOptimization({
       adminEmail: auth.admin.email,
       reoptimizeProductId: body.reoptimizeProductId ? String(body.reoptimizeProductId) : null,
+      retryRunId: body.retryRunId ? String(body.retryRunId) : null,
       timeoutMs,
     })
 

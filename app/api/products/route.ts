@@ -11,6 +11,10 @@ const SLUG_REGEX = /^[a-zA-Z0-9_-]{1,100}$/
 const ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/
 const ALLOWED_TABS = new Set(["trending", "carousel", "latest", "deals", "hot"])
 
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&")
+}
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
@@ -26,7 +30,7 @@ export async function GET(request: NextRequest) {
     const best_seller = searchParams.get("best_seller")
     const room_type = searchParams.get("room_type")?.trim() || null
     const tab = searchParams.get("tab")?.trim() || null
-    const excludeIdsParam = searchParams.get("exclude_ids") // comma-separated product ids
+    const excludeIdsParam = searchParams.get("exclude_ids")
     const excludeIds = excludeIdsParam
       ? excludeIdsParam
           .split(",")
@@ -52,42 +56,47 @@ export async function GET(request: NextRequest) {
     }
 
     const offset = (page - 1) * limit
+    const filterParams: any[] = []
+    const addParam = (val: any): string => {
+      filterParams.push(val)
+      return `$${filterParams.length}`
+    }
 
-    console.log("Public Products API - Query params:", {
-      page,
-      limit,
-      category,
-      search,
-      featured,
-      trending,
-      best_seller,
-      room_type,
-      tab,
-      excludeIds,
-      offset,
-    })
-
+    let cteClause = ""
     const whereConditions = ["p.status = 'active'"]
 
     if (tab === "trending") {
       whereConditions.push("p.is_trending = true")
     } else if (tab === "carousel") {
       whereConditions.push("(p.is_best_seller = true OR p.is_hot_selling = true)")
-    } else if (tab === "latest") {
-      // no extra filter; ordering handles "latest"
     }
 
     if (category && category !== "all") {
-      whereConditions.push(`EXISTS (
-        SELECT 1 FROM product_categories pc 
-        JOIN categories cat ON pc.category_id = cat.id 
-        WHERE pc.product_id = p.id AND cat.slug = '${category}'
+      const catParam = addParam(category)
+      cteClause = `
+        WITH RECURSIVE target_cats AS (
+          SELECT id FROM categories WHERE LOWER(slug) = LOWER(${catParam}) OR id::text = ${catParam}
+          UNION ALL
+          SELECT c_child.id
+          FROM categories c_child
+          INNER JOIN target_cats tc ON c_child.parent_id = tc.id
+        )
+      `
+      whereConditions.push(`(
+        p.category_id IN (SELECT id FROM target_cats)
+        OR EXISTS (
+          SELECT 1 FROM product_categories pc_f
+          WHERE pc_f.product_id = p.id
+            AND pc_f.category_id IN (SELECT id FROM target_cats)
+        )
       )`)
     }
 
     if (search) {
-      const escapedSearch = search.replace(/'/g, "''")
-      whereConditions.push(`(p.name ILIKE '%${escapedSearch}%' OR p.description ILIKE '%${escapedSearch}%')`)
+      const likeParam = addParam(`%${escapeLikePattern(search)}%`)
+      whereConditions.push(
+        `(p.name ILIKE ${likeParam} ESCAPE '\\' OR COALESCE(p.description, '') ILIKE ${likeParam} ESCAPE '\\' OR COALESCE(p.short_description, '') ILIKE ${likeParam} ESCAPE '\\' OR COALESCE(p.sku, '') ILIKE ${likeParam} ESCAPE '\\')`,
+      )
     }
 
     if (featured === "true") {
@@ -103,26 +112,33 @@ export async function GET(request: NextRequest) {
     }
 
     if (room_type) {
-      whereConditions.push(`rt.slug = '${room_type}'`)
+      const roomParam = addParam(room_type)
+      whereConditions.push(`rt.slug = ${roomParam}`)
     }
 
     if (excludeIds.length > 0) {
-      whereConditions.push(`p.id::text NOT IN (${excludeIds.map((id) => `'${id}'`).join(",")})`)
+      const excludeParam = addParam(excludeIds)
+      whereConditions.push(`NOT (p.id::text = ANY(${excludeParam}::text[]))`)
     }
 
     const whereClause = `WHERE ${whereConditions.join(" AND ")}`
 
     const countQuery = `
+      ${cteClause}
       SELECT COUNT(DISTINCT p.id) as total
       FROM products p
       LEFT JOIN room_type rt ON p.room_type_id = rt.id
       ${whereClause}
     `
-    console.log("Count query:", countQuery)
-    const totalResult = await sql`${sql.unsafe(countQuery)}`
-    const total = Number.parseInt(totalResult[0]?.total || "0")
+    const totalResult = await sql.query(countQuery, filterParams)
+    const total = Number.parseInt(String(totalResult[0]?.total || "0"), 10) || 0
+
+    const listParams = [...filterParams]
+    const limitParam = `$${listParams.push(limit)}`
+    const offsetParam = `$${listParams.push(offset)}`
 
     const productsQuery = `
+      ${cteClause}
       SELECT 
         p.id,
         p.slug,
@@ -141,6 +157,7 @@ export async function GET(request: NextRequest) {
         p.material,
         p.color,
         p.brand,
+        p.category_id,
         p.average_rating::numeric as average_rating,
         p.review_count,
         p.is_featured,
@@ -151,12 +168,14 @@ export async function GET(request: NextRequest) {
         p.is_latest,
         p.created_at,
         p.updated_at,
+        dc.name as direct_category_name,
+        dc.slug as direct_category_slug,
         rt.name as room_type_name,
         rt.slug as room_type_slug,
         rt.id as room_type_id,
         COALESCE(
           JSON_AGG(
-            JSON_BUILD_OBJECT(
+            DISTINCT JSONB_BUILD_OBJECT(
               'id', c.id,
               'name', c.name,
               'slug', c.slug
@@ -165,57 +184,63 @@ export async function GET(request: NextRequest) {
           '[]'::json
         ) as categories
       FROM products p
+      LEFT JOIN categories dc ON p.category_id = dc.id
       LEFT JOIN room_type rt ON p.room_type_id = rt.id
       LEFT JOIN product_categories pc ON p.id = pc.product_id
       LEFT JOIN categories c ON pc.category_id = c.id
       ${whereClause}
-      GROUP BY p.id, rt.id, rt.name, rt.slug
+      GROUP BY p.id, dc.id, dc.name, dc.slug, rt.id, rt.name, rt.slug
       ORDER BY p.created_at DESC
-      LIMIT ${limit} OFFSET ${offset}
+      LIMIT ${limitParam} OFFSET ${offsetParam}
     `
 
-    console.log("Products query:", productsQuery)
-    const products = await sql`${sql.unsafe(productsQuery)}`
+    const products = await sql.query(productsQuery, listParams)
 
-    const transformedProducts = products.map((product: any) => ({
-      ...product,
-      price: Number.parseFloat(product.price) || 0,
-      compare_price: product.compare_price ? Number.parseFloat(product.compare_price) : null,
-      average_rating: Number.parseFloat(product.average_rating) || 0,
-      review_count: Number.parseInt(product.review_count) || 0,
-      stock_quantity: Number.parseInt(product.stock_quantity) || 0,
-      continue_selling: Boolean(product.continue_selling),
-      track_quantity: product.track_quantity !== false,
-      images: typeof product.images === "string" ? product.images : JSON.stringify(product.images || []),
-      tags: typeof product.tags === "string" ? product.tags : JSON.stringify(product.tags || []),
-      categories: Array.isArray(product.categories) ? product.categories : [],
-      category_name:
-        Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].name : null,
-      category_slug:
-        Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].slug : null,
-      category_id: Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].id : null,
-      room_type: product.room_type_name,
-    }))
+    const transformedProducts = products.map((product: any) => {
+      const joinedCategories = Array.isArray(product.categories) ? product.categories : []
+      const directName = product.direct_category_name || product.category_name || null
+      const directSlug = product.direct_category_slug || product.category_slug || null
+      const mergedCategories =
+        joinedCategories.length > 0
+          ? joinedCategories
+          : product.category_id && directName
+            ? [{ id: product.category_id, name: directName, slug: directSlug }]
+            : []
+
+      return {
+        ...product,
+        price: Number.parseFloat(product.price) || 0,
+        compare_price: product.compare_price ? Number.parseFloat(product.compare_price) : null,
+        average_rating: Number.parseFloat(product.average_rating) || 0,
+        review_count: Number.parseInt(product.review_count, 10) || 0,
+        stock_quantity: Number.parseInt(product.stock_quantity, 10) || 0,
+        continue_selling: Boolean(product.continue_selling),
+        track_quantity: product.track_quantity !== false,
+        images: typeof product.images === "string" ? product.images : JSON.stringify(product.images || []),
+        tags: typeof product.tags === "string" ? product.tags : JSON.stringify(product.tags || []),
+        categories: mergedCategories,
+        category_name: mergedCategories[0]?.name || directName,
+        category_slug: mergedCategories[0]?.slug || directSlug,
+        category_id: mergedCategories[0]?.id || product.category_id || null,
+        room_type: product.room_type_name,
+      }
+    })
 
     const pages = Math.ceil(total / limit)
 
-    console.log("Public Products API - Results:", {
-      total,
-      pages,
-      currentPage: page,
-      productsCount: transformedProducts.length,
-    })
-
-    return NextResponse.json({
-      success: true,
-      products: transformedProducts,
-      pagination: {
-        page,
-        limit,
-        total,
-        pages,
+    return NextResponse.json(
+      {
+        success: true,
+        products: transformedProducts,
+        pagination: {
+          page,
+          limit,
+          total,
+          pages,
+        },
       },
-    }, { headers: cacheHeaders })
+      { headers: cacheHeaders },
+    )
   } catch (error) {
     console.error("Error in public products API:", error)
     return NextResponse.json(

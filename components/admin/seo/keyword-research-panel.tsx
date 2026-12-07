@@ -241,6 +241,43 @@ export default function KeywordResearchPanel({ onError }: KeywordResearchPanelPr
                 )}
               </div>
 
+              {/* SERP Availability & Market Opportunity Notes */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="border border-gray-200 rounded-lg p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+                      SERP Competitor Insights
+                    </h4>
+                    <Badge variant="outline" className="text-[11px]">
+                      {research.serpStatus === "available" ? "Live SERP" : "SERP Unavailable"}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-gray-600">{research.serpNote}</p>
+                  {research.competitorInsights?.length > 0 && (
+                    <ul className="text-xs text-gray-800 space-y-1 pt-1">
+                      {research.competitorInsights.map((ins, i) => (
+                        <li key={i}>• {ins}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className="border border-gray-200 rounded-lg p-4 space-y-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+                    Furniture Taxonomy &amp; Content Notes
+                  </h4>
+                  {research.marketOpportunityNotes?.length > 0 ? (
+                    <ul className="text-xs text-gray-700 space-y-1">
+                      {research.marketOpportunityNotes.map((note, i) => (
+                        <li key={i}>• {note}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs text-gray-500">Standard catalog entity attributes loaded.</p>
+                  )}
+                </div>
+              </div>
+
               {/* Actual GSC Query Table */}
               {research.gscData.topQueries.length > 0 && (
                 <div>

@@ -3,17 +3,20 @@
 import type React from "react"
 
 import { useState, useEffect } from "react"
-import { Plus, Search, Edit, Trash2, Package, Upload, X } from "lucide-react"
+import { Plus, Search, Edit, Trash2, Package } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { Textarea } from "@/components/ui/textarea"
 import { DeleteConfirmationModal } from "@/components/admin/delete-confirmation-modal"
 import { useToast } from "@/hooks/use-toast"
 import { apiClient } from "@/lib/api-client"
 import Image from "next/image"
+import CategoryFormTabs, {
+  createEmptyCategoryFormState,
+  splitCommaKeywords,
+  type CategoryFormState,
+} from "@/components/admin/categories/category-form-tabs"
 
 interface Category {
   id: string
@@ -23,8 +26,31 @@ interface Category {
   image_url: string
   product_count: number
   is_active: boolean
-  parent_id?: string
+  parent_id?: string | null
   sort_order?: number
+  seo_source?: "manual" | "ai"
+  seo_title?: string
+  meta_description?: string
+  focus_keyword?: string
+  secondary_keywords?: string[]
+  long_tail_keywords?: string[]
+  semantic_keywords?: string[]
+  search_intent?: string
+  short_intro?: string
+  seo_content_html?: string
+  faqs?: Array<{ question: string; answer: string }>
+  related_search_terms?: string[]
+  canonical_url?: string
+  og_title?: string
+  og_description?: string
+  og_image?: string
+  twitter_title?: string
+  twitter_description?: string
+  twitter_image?: string
+  robots_index?: boolean
+  robots_follow?: boolean
+  internal_links?: any[]
+  ai_seo?: any | null
 }
 
 interface Product {
@@ -52,11 +78,7 @@ export default function AdminCategoriesPage() {
   const [productSearchTerm, setProductSearchTerm] = useState("")
   const [loading, setLoading] = useState(true)
   const [uploadingImage, setUploadingImage] = useState(false)
-  const [formData, setFormData] = useState({
-    name: "",
-    description: "",
-    image_url: "",
-  })
+  const [formData, setFormData] = useState<CategoryFormState>(() => createEmptyCategoryFormState())
 
   useEffect(() => {
     fetchCategories()
@@ -99,7 +121,8 @@ export default function AdminCategoriesPage() {
     try {
       const response = await apiClient.getProducts({ limit: 1000 })
       if (response.success && response.data) {
-        const productsData = Array.isArray(response.data) ? response.data : response.data.products || []
+        const rawData = response.data as any
+        const productsData = Array.isArray(rawData) ? rawData : rawData.products || []
         setAllProducts(productsData)
       }
     } catch (error) {
@@ -148,15 +171,44 @@ export default function AdminCategoriesPage() {
     }
   }
 
-  const removeImage = () => {
-    setFormData((prev) => ({ ...prev, image_url: "" }))
-  }
-
   const filteredCategories = categories.filter(
     (category) =>
       category.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       category.description.toLowerCase().includes(searchTerm.toLowerCase()),
   )
+
+  const buildCategoryPayload = () => ({
+    name: formData.name,
+    slug: formData.slug.trim() || undefined,
+    description: formData.description,
+    image_url: formData.image_url,
+    parent_id: formData.parent_id || null,
+    sort_order: formData.sort_order || 0,
+    is_active: formData.is_active,
+    status: formData.is_active ? "active" : "inactive",
+    seo_source: formData.seo_source,
+    seo_title: formData.seo_title,
+    meta_description: formData.meta_description,
+    focus_keyword: formData.focus_keyword,
+    secondary_keywords: splitCommaKeywords(formData.secondary_keywords),
+    long_tail_keywords: splitCommaKeywords(formData.long_tail_keywords),
+    semantic_keywords: splitCommaKeywords(formData.semantic_keywords),
+    search_intent: formData.search_intent,
+    short_intro: formData.short_intro,
+    seo_content_html: formData.seo_content_html,
+    faqs: formData.faqs.filter((f) => f.question.trim() && f.answer.trim()),
+    related_search_terms: splitCommaKeywords(formData.related_search_terms),
+    canonical_url: formData.canonical_url,
+    og_title: formData.og_title,
+    og_description: formData.og_description,
+    og_image: formData.og_image,
+    twitter_title: formData.twitter_title,
+    twitter_description: formData.twitter_description,
+    twitter_image: formData.twitter_image,
+    robots_index: formData.robots_index,
+    robots_follow: formData.robots_follow,
+    internal_links: formData.internal_links.filter((l) => l.targetUrl.trim()),
+  })
 
   const handleAddCategory = async () => {
     if (!formData.name.trim()) {
@@ -169,15 +221,11 @@ export default function AdminCategoriesPage() {
     }
 
     try {
-      const response = await apiClient.createCategory({
-        name: formData.name,
-        description: formData.description,
-        image_url: formData.image_url,
-      })
+      const response = await apiClient.createCategory(buildCategoryPayload())
 
       if (response.success) {
         await fetchCategories()
-        setFormData({ name: "", description: "", image_url: "" })
+        setFormData(createEmptyCategoryFormState())
         setShowAddModal(false)
         toast({
           title: "Category Added",
@@ -203,18 +251,13 @@ export default function AdminCategoriesPage() {
     if (!selectedCategory || !formData.name.trim()) return
 
     try {
-      const response = await apiClient.updateCategory(selectedCategory.id, {
-        name: formData.name,
-        description: formData.description,
-        image_url: formData.image_url,
-        status: "active",
-      })
+      const response = await apiClient.updateCategory(selectedCategory.id, buildCategoryPayload())
 
       if (response.success) {
         await fetchCategories()
         setShowEditModal(false)
         setSelectedCategory(null)
-        setFormData({ name: "", description: "", image_url: "" })
+        setFormData(createEmptyCategoryFormState())
         toast({
           title: "Category Updated",
           description: `${formData.name} has been updated successfully`,
@@ -317,9 +360,37 @@ export default function AdminCategoriesPage() {
   const openEditModal = (category: Category) => {
     setSelectedCategory(category)
     setFormData({
-      name: category.name,
-      description: category.description,
+      name: category.name || "",
+      slug: category.slug || "",
+      description: category.description || "",
       image_url: category.image_url || "",
+      parent_id: category.parent_id ? String(category.parent_id) : "",
+      sort_order: Number(category.sort_order) || 0,
+      is_active: category.is_active !== false,
+      seo_source: category.seo_source === "ai" ? "ai" : "manual",
+      seo_title: category.seo_title || "",
+      meta_description: category.meta_description || "",
+      focus_keyword: category.focus_keyword || "",
+      secondary_keywords: Array.isArray(category.secondary_keywords) ? category.secondary_keywords.join(", ") : "",
+      long_tail_keywords: Array.isArray(category.long_tail_keywords) ? category.long_tail_keywords.join(", ") : "",
+      semantic_keywords: Array.isArray(category.semantic_keywords) ? category.semantic_keywords.join(", ") : "",
+      search_intent: category.search_intent || "Commercial Investigation",
+      short_intro: category.short_intro || "",
+      seo_content_html: category.seo_content_html || "",
+      faqs: Array.isArray(category.faqs) ? category.faqs : [],
+      related_search_terms: Array.isArray(category.related_search_terms)
+        ? category.related_search_terms.join(", ")
+        : "",
+      canonical_url: category.canonical_url || "",
+      og_title: category.og_title || "",
+      og_description: category.og_description || "",
+      og_image: category.og_image || "",
+      twitter_title: category.twitter_title || "",
+      twitter_description: category.twitter_description || "",
+      twitter_image: category.twitter_image || "",
+      robots_index: category.robots_index !== false,
+      robots_follow: category.robots_follow !== false,
+      internal_links: Array.isArray(category.internal_links) ? category.internal_links : [],
     })
     setShowEditModal(true)
   }
@@ -346,7 +417,7 @@ export default function AdminCategoriesPage() {
   }
 
   const resetForm = () => {
-    setFormData({ name: "", description: "", image_url: "" })
+    setFormData(createEmptyCategoryFormState())
   }
 
   const sortedProducts = () => {
@@ -509,77 +580,18 @@ export default function AdminCategoriesPage() {
 
       {/* Add Category Modal */}
       <Dialog open={showAddModal} onOpenChange={setShowAddModal}>
-        <DialogContent className="sm:max-w-[425px]">
+        <DialogContent className="sm:max-w-[740px] max-h-[88vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="font-montserrat">Add New Category</DialogTitle>
+            <DialogTitle className="font-montserrat">Add New Category &amp; SEO Settings</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4">
-            <div>
-              <Label htmlFor="name" className="font-poppins">
-                Category Name *
-              </Label>
-              <Input
-                id="name"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="Enter category name"
-              />
-            </div>
-            <div>
-              <Label htmlFor="description" className="font-poppins">
-                Description
-              </Label>
-              <Textarea
-                id="description"
-                value={formData.description}
-                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Enter category description"
-                rows={3}
-              />
-            </div>
-            <div>
-              <Label className="font-poppins">Category Image</Label>
-              <div className="space-y-4">
-                {formData.image_url ? (
-                  <div className="relative">
-                    <Image
-                      src={formData.image_url || "/placeholder.svg"}
-                      alt="Category preview"
-                      width={200}
-                      height={150}
-                      className="w-full h-32 object-cover rounded-lg"
-                    />
-                    <button
-                      onClick={removeImage}
-                      className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center hover:bg-red-600 transition-colors"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
-                    <Upload className="w-8 h-8 text-gray-400 mx-auto mb-2" />
-                    <p className="text-sm text-gray-600 mb-2">
-                      {uploadingImage ? "Uploading..." : "Upload category image"}
-                    </p>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleImageUpload}
-                      className="hidden"
-                      id="image-upload-add"
-                      disabled={uploadingImage}
-                    />
-                    <Button asChild variant="outline" size="sm" disabled={uploadingImage}>
-                      <label htmlFor="image-upload-add" className="cursor-pointer">
-                        {uploadingImage ? "Uploading..." : "Choose Image"}
-                      </label>
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+          <CategoryFormTabs
+            formData={formData}
+            setFormData={setFormData}
+            allCategories={categories}
+            uploadingImage={uploadingImage}
+            onImageUpload={handleImageUpload}
+            mode="add"
+          />
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowAddModal(false)} className="bg-transparent">
               Cancel
@@ -597,77 +609,20 @@ export default function AdminCategoriesPage() {
 
       {/* Edit Category Modal */}
       <Dialog open={showEditModal} onOpenChange={setShowEditModal}>
-        <DialogContent className="sm:max-w-[425px]">
+        <DialogContent className="sm:max-w-[740px] max-h-[88vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="font-montserrat">Edit Category</DialogTitle>
+            <DialogTitle className="font-montserrat">Edit Category &amp; SEO Settings</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4">
-            <div>
-              <Label htmlFor="edit-name" className="font-poppins">
-                Category Name *
-              </Label>
-              <Input
-                id="edit-name"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="Enter category name"
-              />
-            </div>
-            <div>
-              <Label htmlFor="edit-description" className="font-poppins">
-                Description
-              </Label>
-              <Textarea
-                id="edit-description"
-                value={formData.description}
-                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                placeholder="Enter category description"
-                rows={3}
-              />
-            </div>
-            <div>
-              <Label className="font-poppins">Category Image</Label>
-              <div className="space-y-4">
-                {formData.image_url ? (
-                  <div className="relative">
-                    <Image
-                      src={formData.image_url || "/placeholder.svg"}
-                      alt="Category preview"
-                      width={200}
-                      height={150}
-                      className="w-full h-32 object-cover rounded-lg"
-                    />
-                    <button
-                      onClick={removeImage}
-                      className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center hover:bg-red-600 transition-colors"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
-                    <Upload className="w-8 h-8 text-gray-400 mx-auto mb-2" />
-                    <p className="text-sm text-gray-600 mb-2">
-                      {uploadingImage ? "Uploading..." : "Upload category image"}
-                    </p>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleImageUpload}
-                      className="hidden"
-                      id="image-upload-edit"
-                      disabled={uploadingImage}
-                    />
-                    <Button asChild variant="outline" size="sm" disabled={uploadingImage}>
-                      <label htmlFor="image-upload-edit" className="cursor-pointer">
-                        {uploadingImage ? "Uploading..." : "Choose Image"}
-                      </label>
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+          <CategoryFormTabs
+            formData={formData}
+            setFormData={setFormData}
+            allCategories={categories}
+            currentCategoryId={selectedCategory?.id}
+            uploadingImage={uploadingImage}
+            onImageUpload={handleImageUpload}
+            aiSeo={selectedCategory?.ai_seo || null}
+            mode="edit"
+          />
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowEditModal(false)} className="bg-transparent">
               Cancel
@@ -782,8 +737,7 @@ export default function AdminCategoriesPage() {
         onClose={() => setShowDeleteModal(false)}
         onConfirm={handleDeleteCategory}
         title="Delete Category"
-        description="This will permanently delete the category and may affect associated products."
-        itemName={selectedCategory?.name || ""}
+        description={`This will permanently delete "${selectedCategory?.name || "this category"}" and may affect associated products.`}
       />
     </div>
   )

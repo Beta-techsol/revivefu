@@ -18,12 +18,14 @@ import { scoreGeneratedPayload, scoreSnapshot } from "./scoring"
 import { redactErrorMessage, sanitizeInternalPath, sanitizePlainText, sanitizeSeoHtml } from "./security"
 import { runTechnicalSeoAudit } from "./technical-audit"
 import type {
+  ActivationMode,
   DailyRunRecord,
   GeneratedSeoPayload,
   IntegrationStatus,
   OptimizationHistoryRecord,
   ProductSeoSnapshot,
   RunProgressState,
+  RunStageCheckpoint,
   RunTelemetry,
   SeoQualityScore,
   SeoSettings,
@@ -133,19 +135,30 @@ function setStageState(
   Object.assign(stage, patch)
 }
 
-async function persistRunProgress(state: RunProgressState): Promise<void> {
+async function persistRunProgress(state: RunProgressState, checkpoint?: RunStageCheckpoint): Promise<void> {
   state.updatedAt = new Date().toISOString()
   if (!state.runId) return
 
   if (hasDatabaseUrl) {
     try {
-      await sql`
-        UPDATE seo_daily_runs
-        SET current_stage = ${state.currentStage},
-            progress_state = ${JSON.stringify(state)}::jsonb,
-            updated_at = NOW()
-        WHERE id = ${state.runId}
-      `
+      if (checkpoint) {
+        await sql`
+          UPDATE seo_daily_runs
+          SET current_stage = ${state.currentStage},
+              progress_state = ${JSON.stringify(state)}::jsonb,
+              stage_checkpoint = ${JSON.stringify(checkpoint)}::jsonb,
+              updated_at = NOW()
+          WHERE id = ${state.runId}
+        `
+      } else {
+        await sql`
+          UPDATE seo_daily_runs
+          SET current_stage = ${state.currentStage},
+              progress_state = ${JSON.stringify(state)}::jsonb,
+              updated_at = NOW()
+          WHERE id = ${state.runId}
+        `
+      }
     } catch {
       // Progress persistence must never crash the main pipeline
     }
@@ -157,6 +170,7 @@ async function persistRunProgress(state: RunProgressState): Promise<void> {
         ...store.dailyRuns[idx],
         currentStage: state.currentStage,
         progressState: JSON.parse(JSON.stringify(state)),
+        ...(checkpoint ? { stageCheckpoint: JSON.parse(JSON.stringify(checkpoint)) } : {}),
       }
     }
   }
@@ -167,6 +181,7 @@ function mapDbRunRow(row: any): DailyRunRecord {
   const generatedPayload = safeJsonParse<GeneratedSeoPayload | null>(row.generated_payload, null)
   const validationReport = safeJsonParse<any>(row.validation_report, {})
   const rawProgress = safeJsonParse<RunProgressState | Record<string, never> | null>(row.progress_state, null)
+  const stageCheckpoint = safeJsonParse<RunStageCheckpoint | null>(row.stage_checkpoint, null)
   const progressState =
     rawProgress && typeof rawProgress === "object" && "stages" in rawProgress && Array.isArray(rawProgress.stages)
       ? (rawProgress as RunProgressState)
@@ -181,6 +196,7 @@ function mapDbRunRow(row: any): DailyRunRecord {
     status: row.status,
     currentStage: (row.current_stage as SeoStageKey | null) || progressState?.currentStage || null,
     progressState,
+    stageCheckpoint,
     selectionReason: row.selection_reason || null,
     aiProvider: row.ai_provider || "google-gemini",
     aiModel: row.ai_model || "gemini-4-hydrogen",
@@ -528,6 +544,7 @@ export async function getSeoDashboardOverview() {
 export async function runDailySeoOptimization(params: {
   adminEmail: string
   reoptimizeProductId?: string | null
+  retryRunId?: string | null
   timeoutMs?: number
 }): Promise<{
   status: "completed_today" | "awaiting_approval" | "in_progress" | "no_eligible_products"
@@ -542,23 +559,11 @@ export async function runDailySeoOptimization(params: {
   const settings = await getSeoSettings()
   const todayDate = getPakistanDateString()
 
-  const progressState = createInitialProgressState(settings.geminiModel, startedAtIso)
-  setStageState(progressState, "initializing", {
-    status: "in_progress",
-    message: "Validating admin session, database connection & daily optimization lock...",
-    substeps: [
-      "Admin session verified",
-      hasDatabaseUrl ? "Connected to PostgreSQL database" : "Using local preview store",
-      `Checking optimization lock for ${todayDate} (Asia/Karachi)`,
-    ],
-  })
-
-  // Clear stale processing locks older than 3 minutes so failed/timed-out requests do not block retries
   await releaseStaleProcessingRuns(todayDate)
 
-  // Check existing today state before acquiring lock
+  // Check existing today state before acquiring lock (or resuming a failed run)
   const existingToday = await getTodayRun(todayDate)
-  if (existingToday) {
+  if (existingToday && !params.retryRunId) {
     if (existingToday.status === "approved") {
       return {
         status: "completed_today",
@@ -585,9 +590,50 @@ export async function runDailySeoOptimization(params: {
     }
   }
 
+  let checkpoint: RunStageCheckpoint = {}
+  let resumingRun: DailyRunRecord | null = null
+  if (params.retryRunId) {
+    if (hasDatabaseUrl) {
+      const retryRows = await sql`SELECT * FROM seo_daily_runs WHERE id = ${params.retryRunId} LIMIT 1`
+      if (retryRows && retryRows.length > 0) resumingRun = mapDbRunRow(retryRows[0])
+    } else {
+      resumingRun = getInMemorySeoStore().dailyRuns.find((r) => r.id === params.retryRunId) || null
+    }
+    if (resumingRun && resumingRun.status === "failed" && resumingRun.beforeSnapshot?.productId) {
+      checkpoint = resumingRun.stageCheckpoint || {}
+    } else {
+      resumingRun = null
+    }
+  } else if (existingToday && existingToday.status === "failed" && existingToday.stageCheckpoint) {
+    // Automatically reuse saved checkpoint if retrying same failed run today for the same product
+    const sameTarget =
+      !params.reoptimizeProductId || String(params.reoptimizeProductId) === String(existingToday.productId)
+    if (sameTarget && existingToday.beforeSnapshot?.productId) {
+      resumingRun = existingToday
+      checkpoint = existingToday.stageCheckpoint || {}
+    }
+  }
+
+  const progressState = createInitialProgressState(settings.geminiModel, startedAtIso)
+  if (resumingRun?.progressState?.failedStage) {
+    progressState.telemetry.resumedFromStage = resumingRun.progressState.failedStage
+  }
+
+  setStageState(progressState, "initializing", {
+    status: "in_progress",
+    message: resumingRun
+      ? `Resuming failed run from checkpoint (skipped already completed stages)...`
+      : "Validating admin session, database connection & daily optimization lock...",
+    substeps: [
+      "Admin session verified",
+      hasDatabaseUrl ? "Connected to PostgreSQL database" : "Using local preview store",
+      `Checking optimization lock for ${todayDate} (Asia/Karachi)`,
+    ],
+  })
+
   setStageState(progressState, "initializing", {
     status: "completed",
-    message: "Engine initialized. Daily slot available.",
+    message: resumingRun ? "Checkpoint loaded; resuming safely." : "Engine initialized. Daily slot available.",
     substeps: [
       "Admin request validated",
       hasDatabaseUrl ? "PostgreSQL connection healthy" : "Preview database ready",
@@ -595,60 +641,60 @@ export async function runDailySeoOptimization(params: {
     ],
   })
 
-  // Stage 2: Selecting Office Furniture Product
+  let resolution: Awaited<ReturnType<typeof getEligibleTargetProducts>>["resolution"]
+  let product: ProductSeoSnapshot
+  let selectionReason: string
+  let runId: string
+
   setStageState(progressState, "selecting_product", {
     status: "in_progress",
     message: "Scanning Office Furniture categories and checking product eligibility...",
     substeps: ["Loading active Office Furniture category tree"],
   })
 
-  let resolution: Awaited<ReturnType<typeof getEligibleTargetProducts>>["resolution"]
-  let selection: { product: ProductSeoSnapshot; reason: string } | null = null
-
   try {
     const eligibleRes = await getEligibleTargetProducts(settings)
     resolution = eligibleRes.resolution
-    const products = await overlayInMemoryMetadata(eligibleRes.products)
-    const optimizedMap = await getProductOptimizationTimestamps()
 
-    if (params.reoptimizeProductId) {
-      const eligibilityCheck = await isProductEligibleForTargetCategories(params.reoptimizeProductId, settings)
-      if (!eligibilityCheck.eligible) {
-        throw new Error(eligibilityCheck.reason || "Selected product is not eligible.")
+    if (resumingRun) {
+      product = resumingRun.beforeSnapshot
+      selectionReason = resumingRun.selectionReason || "Resumed from failed stage checkpoint."
+      runId = resumingRun.id
+    } else {
+      const products = await overlayInMemoryMetadata(eligibleRes.products)
+      const optimizedMap = await getProductOptimizationTimestamps()
+
+      if (params.reoptimizeProductId) {
+        const eligibilityCheck = await isProductEligibleForTargetCategories(params.reoptimizeProductId, settings)
+        if (!eligibilityCheck.eligible) {
+          throw new Error(eligibilityCheck.reason || "Selected product is not eligible.")
+        }
       }
-    }
 
-    selection = selectNextEligibleProduct(products, optimizedMap, settings, params.reoptimizeProductId)
-    if (!selection) {
-      const noProdMsg =
-        products.length === 0
-          ? "No active Office Furniture products were found in the target category tree."
-          : "All eligible Office Furniture products have already been optimized recently. Use Re-optimize if you want to refresh a specific product."
-      setStageState(progressState, "selecting_product", {
-        status: "failed",
-        message: noProdMsg,
-      })
-      progressState.overallStatus = "failed"
-      progressState.failedStage = "selecting_product"
-      progressState.errorCode = "NO_ELIGIBLE_PRODUCTS"
-      progressState.errorMessage = noProdMsg
-      progressState.safeToRetry = false
-      progressState.telemetry.failedBeforeGemini = true
-      progressState.completedAt = new Date().toISOString()
-      progressState.telemetry.totalDurationMs = Date.now() - startMs
-
-      return {
-        status: "no_eligible_products",
-        message: noProdMsg,
-        progressState,
+      const selection = selectNextEligibleProduct(products, optimizedMap, settings, params.reoptimizeProductId)
+      if (!selection) {
+        const noProdMsg =
+          products.length === 0
+            ? "No active Office Furniture products were found in the target category tree."
+            : "All eligible Office Furniture products have already been optimized recently. Use Re-optimize if you want to refresh a specific product."
+        setStageState(progressState, "selecting_product", { status: "failed", message: noProdMsg })
+        progressState.overallStatus = "failed"
+        progressState.failedStage = "selecting_product"
+        progressState.errorCode = "NO_ELIGIBLE_PRODUCTS"
+        progressState.errorMessage = noProdMsg
+        progressState.safeToRetry = false
+        progressState.telemetry.failedBeforeGemini = true
+        progressState.completedAt = new Date().toISOString()
+        progressState.telemetry.totalDurationMs = Date.now() - startMs
+        return { status: "no_eligible_products", message: noProdMsg, progressState }
       }
+      product = selection.product
+      selectionReason = selection.reason
+      runId = generateUuid()
     }
   } catch (err) {
     const msg = redactErrorMessage(err)
-    setStageState(progressState, "selecting_product", {
-      status: "failed",
-      message: msg,
-    })
+    setStageState(progressState, "selecting_product", { status: "failed", message: msg })
     progressState.overallStatus = "failed"
     progressState.failedStage = "selecting_product"
     progressState.errorCode = "PRODUCT_SELECTION_ERROR"
@@ -665,40 +711,45 @@ export async function runDailySeoOptimization(params: {
     })
   }
 
-  const product = selection.product
-  const runId = generateUuid()
   progressState.runId = runId
-
   setStageState(progressState, "selecting_product", {
     status: "completed",
     message: `Selected "${product.name}" for optimization.`,
     substeps: [
       `Product: ${product.name} (${product.categoryName || "Office Furniture"})`,
-      selection.reason,
-      `Assigned run ID: ${runId.slice(0, 8)}…`,
+      selectionReason,
+      `Run ID: ${runId.slice(0, 8)}…`,
     ],
-  })
-
-  // Move to Stage 3 and acquire atomic daily concurrency lock in DB
-  setStageState(progressState, "analyzing_product", {
-    status: "in_progress",
-    message: `Inspecting metadata, attributes, and ${product.images.length} image(s) for ${product.name}...`,
-    substeps: ["Reading product title, short description & body copy"],
   })
 
   if (hasDatabaseUrl) {
     try {
-      await sql`
-        INSERT INTO seo_daily_runs (
-          id, run_date, product_id, status, selection_reason, ai_provider, ai_model,
-          before_snapshot, current_stage, progress_state, initiated_by, started_at
-        ) VALUES (
-          ${runId}, ${todayDate}::date, ${product.productId}, 'processing',
-          ${selection.reason}, 'google-gemini', ${settings.geminiModel},
-          ${JSON.stringify(product)}::jsonb, ${progressState.currentStage},
-          ${JSON.stringify(progressState)}::jsonb, ${params.adminEmail}, NOW()
-        )
-      `
+      if (resumingRun) {
+        await sql`
+          UPDATE seo_daily_runs
+          SET status = 'processing',
+              error_message = NULL,
+              ai_model = ${settings.geminiModel},
+              current_stage = 'analyzing_product',
+              progress_state = ${JSON.stringify(progressState)}::jsonb,
+              started_at = NOW(),
+              completed_at = NULL,
+              updated_at = NOW()
+          WHERE id = ${runId}
+        `
+      } else {
+        await sql`
+          INSERT INTO seo_daily_runs (
+            id, run_date, product_id, status, selection_reason, ai_provider, ai_model,
+            before_snapshot, current_stage, progress_state, stage_checkpoint, initiated_by, started_at
+          ) VALUES (
+            ${runId}, ${todayDate}::date, ${product.productId}, 'processing',
+            ${selectionReason}, 'google-gemini', ${settings.geminiModel},
+            ${JSON.stringify(product)}::jsonb, 'analyzing_product',
+            ${JSON.stringify(progressState)}::jsonb, '{}'::jsonb, ${params.adminEmail}, NOW()
+          )
+        `
+      }
     } catch (lockErr: any) {
       if (lockErr?.code === "23505") {
         const current = await getTodayRun(todayDate)
@@ -716,226 +767,279 @@ export async function runDailySeoOptimization(params: {
     }
   } else {
     const store = getInMemorySeoStore()
-    const conflict = store.dailyRuns.find(
-      (r) => r.runDate === todayDate && ["processing", "awaiting_approval", "approved"].includes(r.status),
-    )
-    if (conflict) {
-      return {
-        status: conflict.status === "approved" ? "completed_today" : "in_progress",
-        message: "Another request already started today's SEO optimization.",
-        run: conflict,
-        progressState: conflict.progressState || undefined,
+    if (resumingRun) {
+      const idx = store.dailyRuns.findIndex((r) => r.id === runId)
+      if (idx !== -1) {
+        store.dailyRuns[idx].status = "processing"
+        store.dailyRuns[idx].errorMessage = null
+        store.dailyRuns[idx].progressState = JSON.parse(JSON.stringify(progressState))
       }
+    } else {
+      const conflict = store.dailyRuns.find(
+        (r) => r.runDate === todayDate && ["processing", "awaiting_approval", "approved"].includes(r.status),
+      )
+      if (conflict) {
+        return {
+          status: conflict.status === "approved" ? "completed_today" : "in_progress",
+          message: "Another request already started today's SEO optimization.",
+          run: conflict,
+          progressState: conflict.progressState || undefined,
+        }
+      }
+      store.dailyRuns.push({
+        id: runId,
+        runDate: todayDate,
+        productId: product.productId,
+        status: "processing",
+        currentStage: progressState.currentStage,
+        progressState: JSON.parse(JSON.stringify(progressState)),
+        stageCheckpoint: {},
+        selectionReason,
+        aiProvider: "google-gemini",
+        aiModel: settings.geminiModel,
+        gscUsed: false,
+        ga4Used: false,
+        beforeSnapshot: product,
+        generatedPayload: null,
+        scoreBefore: 0,
+        scoreAfter: 0,
+        errorMessage: null,
+        initiatedBy: params.adminEmail,
+        approvedBy: null,
+        startedAt: startedAtIso,
+        completedAt: null,
+        approvedAt: null,
+      })
     }
-    store.dailyRuns.push({
-      id: runId,
-      runDate: todayDate,
-      productId: product.productId,
-      status: "processing",
-      currentStage: progressState.currentStage,
-      progressState: JSON.parse(JSON.stringify(progressState)),
-      selectionReason: selection.reason,
-      aiProvider: "google-gemini",
-      aiModel: settings.geminiModel,
-      gscUsed: false,
-      ga4Used: false,
-      beforeSnapshot: product,
-      generatedPayload: null,
-      scoreBefore: 0,
-      scoreAfter: 0,
-      errorMessage: null,
-      initiatedBy: params.adminEmail,
-      approvedBy: null,
-      startedAt: startedAtIso,
-      completedAt: null,
-      approvedAt: null,
-    })
   }
 
   try {
-    // Stage 3: Analyzing Product Data
-    const scoreBeforeObj: SeoQualityScore = scoreSnapshot(product)
-    const technicalAudit = runTechnicalSeoAudit(product)
+    // Stage 3: Analyzing Product Data (Checkpoint-aware)
+    let scoreBeforeObj: SeoQualityScore
+    let technicalAudit: ReturnType<typeof runTechnicalSeoAudit>
+    if (checkpoint.analyzedProduct?.scoreBeforeObj && checkpoint.analyzedProduct?.technicalAudit) {
+      scoreBeforeObj = checkpoint.analyzedProduct.scoreBeforeObj
+      technicalAudit = checkpoint.analyzedProduct.technicalAudit
+      setStageState(progressState, "analyzing_product", {
+        status: "completed",
+        message: `Restored product analysis from checkpoint (baseline: ${scoreBeforeObj.total}/100).`,
+        substeps: ["Reused Stage 3 baseline snapshot & technical audit checkpoint"],
+      })
+    } else {
+      setStageState(progressState, "analyzing_product", {
+        status: "in_progress",
+        message: `Inspecting metadata, specs, and ${product.images.length} image(s) for ${product.name}...`,
+        substeps: ["Reading manual vs AI SEO source, specs & technical tags"],
+      })
+      scoreBeforeObj = scoreSnapshot(product)
+      technicalAudit = runTechnicalSeoAudit(product)
+      checkpoint.analyzedProduct = { scoreBeforeObj, technicalAudit }
+      setStageState(progressState, "analyzing_product", {
+        status: "completed",
+        message: `Product context verified (baseline score: ${scoreBeforeObj.total}/100).`,
+        substeps: [
+          `Active SEO source: ${product.seoSource.toUpperCase()}`,
+          `Title: ${product.seoTitle ? `${product.seoTitle.length} chars` : "not set"}`,
+          `Meta description: ${product.metaDescription ? `${product.metaDescription.length} chars` : "not set"}`,
+          `Baseline technical SEO check: ${technicalAudit.score}/100`,
+        ],
+      })
+      await persistRunProgress(progressState, checkpoint)
+    }
 
-    setStageState(progressState, "analyzing_product", {
-      status: "completed",
-      message: `Product context verified (baseline score: ${scoreBeforeObj.total}/100).`,
-      substeps: [
-        `Title length: ${product.seoTitle ? `${product.seoTitle.length} chars` : "not set"}`,
-        `Meta description: ${product.metaDescription ? `${product.metaDescription.length} chars` : "not set"}`,
-        `Verified ${product.images.length} image URL(s) and ${product.allCategories.length} category tag(s)`,
-        `Baseline technical SEO check: ${technicalAudit.score}/100`,
-      ],
-    })
+    // Stage 4: Fetching SEO Research (Checkpoint-aware)
+    let research: NonNullable<RunStageCheckpoint["researchStage"]>["research"]
+    let linkContext: NonNullable<RunStageCheckpoint["researchStage"]>["linkContext"]
+    let fromCache = false
 
-    // Stage 4: Fetching SEO Research (GSC, GA4, Autocomplete, Internal Links)
-    progressState.telemetry.gscStatus = "checking"
-    progressState.telemetry.ga4Status = "checking"
-    setStageState(progressState, "fetching_research", {
-      status: "in_progress",
-      message: "Checking cached Search Console data, GA4 metrics, Google Autocomplete & catalog links...",
-      substeps: [
-        "Checking cached keyword research in database",
-        "Checking Google Search Console & GA4 signals",
-        "Querying Google Autocomplete (PK) & verified catalog links",
-      ],
-    })
-    await persistRunProgress(progressState)
+    if (checkpoint.researchStage?.research && checkpoint.researchStage?.linkContext) {
+      research = checkpoint.researchStage.research
+      linkContext = checkpoint.researchStage.linkContext
+      fromCache = true
+      progressState.telemetry.gscStatus = research.gscData.available ? "cached" : "unavailable"
+      progressState.telemetry.ga4Status = research.ga4Data.available ? "cached" : "skipped"
+      progressState.telemetry.serpStatus = research.serpStatus
+      progressState.telemetry.autocompleteSuggestionsCount = research.autocompleteSuggestions.length
+      progressState.telemetry.internalLinkCandidatesCount =
+        linkContext.officeCategories.length + linkContext.relatedProducts.length + linkContext.relevantBlogs.length
+      setStageState(progressState, "fetching_research", {
+        status: "completed",
+        message: "Restored SEO research & internal link candidates from saved checkpoint.",
+        substeps: [
+          "Skipped external GSC/GA4/Autocomplete fetches (reused checkpoint)",
+          `SERP status: ${research.serpStatus}`,
+        ],
+      })
+    } else {
+      progressState.telemetry.gscStatus = "checking"
+      progressState.telemetry.ga4Status = "checking"
+      setStageState(progressState, "fetching_research", {
+        status: "in_progress",
+        message: "Checking Search Console, GA4, Google Autocomplete (PK), SERP & catalog links...",
+        substeps: [
+          "Checking cached keyword research",
+          "Checking Google Search Console & GA4 signals",
+          "Querying Google Autocomplete (PK) & SERP availability",
+        ],
+      })
+      await persistRunProgress(progressState, checkpoint)
 
-    const [researchMeta, linkContext] = await Promise.all([
-      gatherProductResearchWithMeta(product, false),
-      fetchCatalogLinkContext(product, resolution.includedCategories),
-    ])
-    const research = researchMeta.research
+      const [researchMeta, fetchedLinkContext] = await Promise.all([
+        gatherProductResearchWithMeta(product, false),
+        fetchCatalogLinkContext(product, resolution.includedCategories),
+      ])
+      research = researchMeta.research
+      linkContext = fetchedLinkContext
+      fromCache = researchMeta.fromCache
+      checkpoint.researchStage = {
+        research,
+        linkContext,
+        fromCache,
+        autocompleteRequestsMade: researchMeta.autocompleteRequestsMade,
+      }
 
-    const gscReason = research.gscData.reason || ""
-    const ga4Reason = research.ga4Data.reason || ""
-    progressState.telemetry.gscStatus = researchMeta.fromCache
-      ? research.gscData.available
-        ? "cached"
-        : "unavailable"
-      : research.gscData.available
-        ? "live"
-        : /request failed|error|401|403|429|quota|token|auth/i.test(gscReason)
-          ? "error"
+      const gscReason = research.gscData.reason || ""
+      const ga4Reason = research.ga4Data.reason || ""
+      progressState.telemetry.gscStatus = fromCache
+        ? research.gscData.available
+          ? "cached"
           : "unavailable"
-
-    progressState.telemetry.ga4Status = researchMeta.fromCache
-      ? research.ga4Data.available
-        ? "cached"
-        : "skipped"
-      : research.ga4Data.available
-        ? "live"
-        : /error|401|403|429|quota|token|auth/i.test(ga4Reason)
-          ? "error"
+        : research.gscData.available
+          ? "live"
+          : /request failed|error|401|403|429|quota|token|auth/i.test(gscReason)
+            ? "error"
+            : "unavailable"
+      progressState.telemetry.ga4Status = fromCache
+        ? research.ga4Data.available
+          ? "cached"
           : "skipped"
+        : research.ga4Data.available
+          ? "live"
+          : /error|401|403|429|quota|token|auth/i.test(ga4Reason)
+            ? "error"
+            : "skipped"
+      progressState.telemetry.serpStatus = research.serpStatus
+      progressState.telemetry.autocompleteRequestsMade = researchMeta.autocompleteRequestsMade
+      progressState.telemetry.autocompleteSuggestionsCount = research.autocompleteSuggestions.length
+      progressState.telemetry.internalLinkCandidatesCount =
+        linkContext.officeCategories.length + linkContext.relatedProducts.length + linkContext.relevantBlogs.length
 
-    progressState.telemetry.autocompleteRequestsMade = researchMeta.autocompleteRequestsMade
-    progressState.telemetry.autocompleteSuggestionsCount = research.autocompleteSuggestions.length
-    progressState.telemetry.internalLinkCandidatesCount =
-      linkContext.officeCategories.length + linkContext.relatedProducts.length + linkContext.relevantBlogs.length
+      setStageState(progressState, "fetching_research", {
+        status: "completed",
+        message: fromCache
+          ? "Loaded cached SEO research & prepared internal link candidates."
+          : `Research collected (GSC: ${progressState.telemetry.gscStatus}, GA4: ${progressState.telemetry.ga4Status}, SERP: ${research.serpStatus}).`,
+        substeps: [
+          `GSC status: ${progressState.telemetry.gscStatus}`,
+          `GA4 status: ${progressState.telemetry.ga4Status}`,
+          `SERP status: ${research.serpStatus} — ${research.serpNote.slice(0, 110)}`,
+          `Verified ${progressState.telemetry.internalLinkCandidatesCount} internal linking target(s)`,
+        ],
+      })
+      await persistRunProgress(progressState, checkpoint)
+    }
 
-    const gscSummary =
-      progressState.telemetry.gscStatus === "cached"
-        ? "Using cached Search Console research."
-        : progressState.telemetry.gscStatus === "live"
-          ? `Fetched live GSC signals (${research.gscData.topQueries.length} product queries).`
-          : progressState.telemetry.gscStatus === "error"
-            ? `Search Console unavailable (${gscReason.slice(0, 90)}); continuing with catalog & PK signals.`
-            : "Search Console not connected; skipping GSC queries."
+    // Stage 5: Gemini AI Processing (Checkpoint-aware)
+    let payload: GeneratedSeoPayload
+    let modelUsed: string
 
-    const ga4Summary =
-      progressState.telemetry.ga4Status === "cached"
-        ? "Using cached GA4 landing metrics."
-        : progressState.telemetry.ga4Status === "live"
-          ? `Fetched GA4 organic metrics (${research.ga4Data.organicSessions} sessions).`
-          : progressState.telemetry.ga4Status === "error"
-            ? `GA4 check returned an error (${ga4Reason.slice(0, 90)}); skipping GA4.`
-            : "Google Analytics is not connected; skipping GA4 metrics."
+    if (checkpoint.geminiStage?.payload && checkpoint.geminiStage?.modelUsed) {
+      payload = checkpoint.geminiStage.payload
+      modelUsed = checkpoint.geminiStage.modelUsed
+      progressState.telemetry.geminiCalled = false
+      progressState.telemetry.geminiModel = modelUsed
+      progressState.telemetry.geminiStatus = "succeeded"
+      setStageState(progressState, "gemini_processing", {
+        status: "completed",
+        message: `Restored Gemini (${modelUsed}) generated SEO payload from checkpoint (0 credits consumed).`,
+        substeps: ["Reused previously validated Gemini output without re-calling API"],
+      })
+    } else {
+      progressState.telemetry.geminiStatus = "preparing"
+      setStageState(progressState, "gemini_processing", {
+        status: "in_progress",
+        message: `Preparing structured SEO prompt for ${settings.geminiModel}...`,
+        substeps: ["Building grounded product specification & keyword prompt"],
+      })
+      await persistRunProgress(progressState, checkpoint)
 
-    setStageState(progressState, "fetching_research", {
-      status: "completed",
-      message: researchMeta.fromCache
-        ? "Loaded cached SEO research & prepared verified internal link candidates."
-        : `${gscSummary} ${ga4Summary}`,
-      substeps: [
-        gscSummary,
-        ga4Summary,
-        researchMeta.fromCache
-          ? `Reused ${research.autocompleteSuggestions.length} cached Autocomplete suggestion(s) (0 external requests)`
-          : `Google Autocomplete (PK): ${research.autocompleteSuggestions.length} suggestion(s) from ${researchMeta.autocompleteRequestsMade} request(s)`,
-        `Verified ${progressState.telemetry.internalLinkCandidatesCount} internal linking target(s)`,
-      ],
-    })
+      const elapsedSoFar = Date.now() - startMs
+      const remainingBudgetMs = params.timeoutMs
+        ? Math.max(10000, params.timeoutMs - elapsedSoFar - 3000)
+        : undefined
 
-    // Stage 5: Gemini AI Processing
-    progressState.telemetry.geminiStatus = "preparing"
-    setStageState(progressState, "gemini_processing", {
-      status: "in_progress",
-      message: `Preparing structured SEO prompt for ${settings.geminiModel}...`,
-      substeps: ["Building grounded product specification & keyword prompt"],
-    })
-    await persistRunProgress(progressState)
-
-    const elapsedSoFar = Date.now() - startMs
-    const remainingBudgetMs = params.timeoutMs
-      ? Math.max(10000, params.timeoutMs - elapsedSoFar - 3000)
-      : undefined
-
-    const { payload, modelUsed } = await generateProductSeoWithGemini({
-      product,
-      research,
-      linkContext,
-      settings,
-      timeoutMs: remainingBudgetMs,
-      hooks: {
-        onPromptPrepared: async (model) => {
-          progressState.telemetry.geminiModel = model
-          progressState.telemetry.geminiStatus = "preparing"
-          setStageState(progressState, "gemini_processing", {
-            status: "in_progress",
-            message: `Prompt ready. Sending generation request to ${model}...`,
-            substeps: [`Target model: ${model}`, "Sending structured SEO generation request"],
-          })
-          await persistRunProgress(progressState)
+      const genRes = await generateProductSeoWithGemini({
+        product,
+        research,
+        linkContext,
+        settings,
+        timeoutMs: remainingBudgetMs,
+        hooks: {
+          onPromptPrepared: async (model) => {
+            progressState.telemetry.geminiModel = model
+            progressState.telemetry.geminiStatus = "preparing"
+            setStageState(progressState, "gemini_processing", {
+              status: "in_progress",
+              message: `Prompt ready. Sending generation request to ${model}...`,
+              substeps: [`Target model: ${model}`, "Sending structured SEO generation request"],
+            })
+            await persistRunProgress(progressState, checkpoint)
+          },
+          onRequestSent: async (model) => {
+            progressState.telemetry.geminiCalled = true
+            progressState.telemetry.geminiModel = model
+            progressState.telemetry.geminiStatus = "waiting_response"
+            setStageState(progressState, "gemini_processing", {
+              status: "in_progress",
+              message: `Waiting for Gemini AI (${model}) response...`,
+              substeps: [`Request sent to ${model}`, "Awaiting structured JSON response..."],
+            })
+            await persistRunProgress(progressState, checkpoint)
+          },
+          onResponseReceived: async () => {
+            progressState.telemetry.geminiStatus = "validating"
+            setStageState(progressState, "gemini_processing", {
+              status: "in_progress",
+              message: "Gemini response received. Parsing JSON...",
+              substeps: ["Gemini API response received", "Parsing JSON structure"],
+            })
+            await persistRunProgress(progressState, checkpoint)
+          },
+          onValidating: async () => {
+            setStageState(progressState, "gemini_processing", {
+              status: "in_progress",
+              message: "Validating SEO schema, OG/Twitter tags, internal links & HTML...",
+              substeps: ["Checking character ranges, FAQ count & HTML sanitization"],
+            })
+            await persistRunProgress(progressState, checkpoint)
+          },
         },
-        onRequestSent: async (model) => {
-          progressState.telemetry.geminiCalled = true
-          progressState.telemetry.geminiModel = model
-          progressState.telemetry.geminiStatus = "waiting_response"
-          setStageState(progressState, "gemini_processing", {
-            status: "in_progress",
-            message: `Waiting for Gemini AI (${model}) response...`,
-            substeps: [
-              `Request sent to ${model}`,
-              "Awaiting structured JSON response from Gemini API...",
-            ],
-          })
-          await persistRunProgress(progressState)
-        },
-        onResponseReceived: async () => {
-          progressState.telemetry.geminiStatus = "validating"
-          setStageState(progressState, "gemini_processing", {
-            status: "in_progress",
-            message: "Gemini response received. Parsing JSON...",
-            substeps: ["Gemini API response received", "Parsing JSON structure"],
-          })
-          await persistRunProgress(progressState)
-        },
-        onValidating: async () => {
-          setStageState(progressState, "gemini_processing", {
-            status: "in_progress",
-            message: "Checking SEO title limits, schema validation & HTML sanitization...",
-            substeps: [
-              "Gemini response parsed cleanly",
-              "Checking SEO title & meta character limits",
-              "Verifying catalog internal links & sanitizing HTML",
-            ],
-          })
-          await persistRunProgress(progressState)
-        },
-      },
-    })
+      })
 
-    progressState.telemetry.geminiStatus = "succeeded"
-    progressState.telemetry.geminiModel = modelUsed
-    setStageState(progressState, "gemini_processing", {
-      status: "completed",
-      message: `Gemini AI (${modelUsed}) output validated cleanly.`,
-      substeps: [
-        `Model used: ${modelUsed}`,
-        "JSON schema & character limits verified",
-        `Verified ${payload.internalLinks.length} internal link(s), ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image ALT(s)`,
-      ],
-    })
+      payload = genRes.payload
+      modelUsed = genRes.modelUsed
+      checkpoint.geminiStage = { payload, modelUsed }
+      progressState.telemetry.geminiStatus = "succeeded"
+      progressState.telemetry.geminiModel = modelUsed
+      setStageState(progressState, "gemini_processing", {
+        status: "completed",
+        message: `Gemini AI (${modelUsed}) output validated cleanly.`,
+        substeps: [
+          `Model used: ${modelUsed}`,
+          "Full SEO, OG/Twitter, Image SEO & long-form schema verified",
+          `Verified ${payload.internalLinks.length} internal link(s), ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image(s)`,
+        ],
+      })
+      await persistRunProgress(progressState, checkpoint)
+    }
 
     // Stage 6: Preparing SEO Preview
     setStageState(progressState, "preparing_preview", {
       status: "in_progress",
       message: "Preparing Before vs After comparison and calculating projected SEO score...",
-      substeps: ["Preparing metadata, descriptions, keywords, image ALTs & FAQs"],
+      substeps: ["Calculating score breakdown and technical readiness"],
     })
-    await persistRunProgress(progressState)
+    await persistRunProgress(progressState, checkpoint)
 
     const scoreAfterObj: SeoQualityScore = scoreGeneratedPayload(product, payload)
     const validationReport = {
@@ -951,14 +1055,14 @@ export async function runDailySeoOptimization(params: {
       substeps: [
         `SEO title prepared (${payload.seoTitle.length} chars)`,
         `Meta description prepared (${payload.metaDescription.length} chars)`,
-        `Calculated Before (${scoreBeforeObj.total}/100) vs After (${scoreAfterObj.total}/100) quality score`,
+        `Before (${scoreBeforeObj.total}/100) vs After (${scoreAfterObj.total}/100)`,
       ],
     })
 
-    // Stage 7: Finalizing Draft
+    // Stage 7: Finalizing Draft (Manual SEO remains untouched)
     setStageState(progressState, "finalizing_draft", {
       status: "in_progress",
-      message: "Saving draft as awaiting approval (no live product changes made yet)...",
+      message: "Saving AI SEO draft for review (manual product SEO remains untouched)...",
       substeps: ["Saving awaiting_approval draft to database"],
     })
 
@@ -971,10 +1075,10 @@ export async function runDailySeoOptimization(params: {
     progressState.telemetry.failedBeforeGemini = null
     setStageState(progressState, "finalizing_draft", {
       status: "completed",
-      message: "SEO draft saved as awaiting approval and ready for review.",
+      message: "AI SEO draft saved as awaiting approval. Manual SEO remains preserved.",
       substeps: [
         "Draft persisted with status: awaiting_approval",
-        "Live product table remains untouched until you click APPROVE & SAVE",
+        "Manual SEO fields on product are preserved until you review & activate",
       ],
     })
 
@@ -989,6 +1093,7 @@ export async function runDailySeoOptimization(params: {
           validation_report = ${JSON.stringify(validationReport)}::jsonb,
           current_stage = ${progressState.currentStage},
           progress_state = ${JSON.stringify(progressState)}::jsonb,
+          stage_checkpoint = ${JSON.stringify(checkpoint)}::jsonb,
           score_before = ${scoreBeforeObj.total},
           score_after = ${scoreAfterObj.total},
           completed_at = NOW(),
@@ -1004,6 +1109,7 @@ export async function runDailySeoOptimization(params: {
           status: "awaiting_approval",
           currentStage: progressState.currentStage,
           progressState: JSON.parse(JSON.stringify(progressState)),
+          stageCheckpoint: JSON.parse(JSON.stringify(checkpoint)),
           aiModel: modelUsed,
           gscUsed,
           ga4Used,
@@ -1022,7 +1128,7 @@ export async function runDailySeoOptimization(params: {
     const completedRun = await getTodayRun(todayDate)
     return {
       status: "awaiting_approval",
-      message: `SEO analysis completed for ${product.name}. Review Before vs After and approve to publish.`,
+      message: `AI SEO analysis completed for ${product.name}. Review Before vs After and choose whether to save draft or activate AI SEO.`,
       run: completedRun!,
       progressState,
     }
@@ -1170,21 +1276,32 @@ export async function approveAndSaveDailyRun(params: {
   runId: string
   adminId: string
   adminEmail: string
+  activationMode?: ActivationMode
   edits?: Partial<{
     seoTitle: string
     metaDescription: string
     focusKeyword: string
     secondaryKeywords: string[]
     longTailKeywords: string[]
+    semanticKeywords: string[]
+    searchIntent: string
+    ogTitle: string
+    ogDescription: string
+    twitterTitle: string
+    twitterDescription: string
+    robotsIndex: boolean
+    robotsFollow: boolean
+    relatedSearchTerms: string[]
     shortDescription: string
     descriptionHtml: string
     applyDescription: boolean
-    imageAltTexts: Array<{ imageUrl: string; altText: string }>
+    imageAltTexts: Array<{ imageUrl: string; altText: string; title?: string; description?: string }>
     faqs: Array<{ question: string; answer: string }>
   }>
-}): Promise<{ run: DailyRunRecord; historyId: string }> {
+}): Promise<{ run: DailyRunRecord; historyId: string; activated: boolean }> {
   await ensureSeoSchema()
   const settings = await getSeoSettings()
+  const activationMode: ActivationMode = params.activationMode === "activate_ai" ? "activate_ai" : "save_ai_only"
 
   let run: DailyRunRecord | null = null
   if (hasDatabaseUrl) {
@@ -1202,7 +1319,6 @@ export async function approveAndSaveDailyRun(params: {
     throw new Error("This SEO run does not have an unapproved draft ready to save.")
   }
 
-  // Always re-verify category eligibility server-side before modifying any product
   const eligibility = await isProductEligibleForTargetCategories(run.productId, settings)
   if (!eligibility.eligible || !eligibility.product) {
     throw new Error(eligibility.reason || "Target product failed Office Furniture eligibility verification.")
@@ -1220,7 +1336,20 @@ export async function approveAndSaveDailyRun(params: {
   const finalLongTail = (edits.longTailKeywords ?? basePayload.longTailKeywords)
     .map((k) => sanitizePlainText(k, 130))
     .filter(Boolean)
-  const finalShortDesc = sanitizePlainText(edits.shortDescription ?? basePayload.shortDescription, 400)
+  const finalSemantic = (edits.semanticKeywords ?? basePayload.semanticKeywords)
+    .map((k) => sanitizePlainText(k, 90))
+    .filter(Boolean)
+  const finalSearchIntent = sanitizePlainText(edits.searchIntent ?? basePayload.searchIntent, 140)
+  const finalOgTitle = sanitizePlainText(edits.ogTitle ?? basePayload.ogTitle ?? finalTitle, 140)
+  const finalOgDesc = sanitizePlainText(edits.ogDescription ?? basePayload.ogDescription ?? finalMetaDesc, 280)
+  const finalTwTitle = sanitizePlainText(edits.twitterTitle ?? basePayload.twitterTitle ?? finalOgTitle, 140)
+  const finalTwDesc = sanitizePlainText(edits.twitterDescription ?? basePayload.twitterDescription ?? finalOgDesc, 280)
+  const finalRobotsIndex = edits.robotsIndex !== undefined ? Boolean(edits.robotsIndex) : basePayload.robotsIndex !== false
+  const finalRobotsFollow = edits.robotsFollow !== undefined ? Boolean(edits.robotsFollow) : basePayload.robotsFollow !== false
+  const finalRelatedTerms = (edits.relatedSearchTerms ?? basePayload.relatedSearchTerms ?? basePayload.userQuestions)
+    .map((t) => sanitizePlainText(t, 160))
+    .filter(Boolean)
+  const finalShortDesc = sanitizePlainText(edits.shortDescription ?? basePayload.shortDescription, 750)
   const shouldApplyDesc = edits.applyDescription ?? basePayload.shouldRewriteDescription
   const finalDescription = shouldApplyDesc
     ? sanitizeSeoHtml(edits.descriptionHtml ?? basePayload.descriptionHtml) || run.beforeSnapshot.description
@@ -1232,15 +1361,20 @@ export async function approveAndSaveDailyRun(params: {
     return {
       imageUrl: imgUrl,
       altText: sanitizePlainText(matched?.altText, 160) || `${run!.beforeSnapshot.name} - View ${idx + 1}`,
+      title: sanitizePlainText(matched?.title, 120) || `${run!.beforeSnapshot.name} Image ${idx + 1}`,
+      description: sanitizePlainText(matched?.description, 240) || "",
     }
   })
 
   const finalFaqs = (Array.isArray(edits.faqs) ? edits.faqs : basePayload.faqs)
     .map((f) => ({
       question: sanitizePlainText(f.question, 220),
-      answer: sanitizePlainText(f.answer, 600),
+      answer: sanitizePlainText(f.answer, 650),
     }))
     .filter((f) => f.question && f.answer)
+
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const canonicalUrl = basePayload.canonicalUrl || `${baseUrl}/product/${run.beforeSnapshot.slug}`
 
   const finalPayload: GeneratedSeoPayload = {
     ...basePayload,
@@ -1249,18 +1383,27 @@ export async function approveAndSaveDailyRun(params: {
     focusKeyword: finalFocusKw,
     secondaryKeywords: finalSecondary,
     longTailKeywords: finalLongTail,
+    semanticKeywords: finalSemantic,
+    searchIntent: finalSearchIntent,
+    ogTitle: finalOgTitle,
+    ogDescription: finalOgDesc,
+    twitterTitle: finalTwTitle,
+    twitterDescription: finalTwDesc,
+    robotsIndex: finalRobotsIndex,
+    robotsFollow: finalRobotsFollow,
+    relatedSearchTerms: finalRelatedTerms,
     shortDescription: finalShortDesc,
     descriptionHtml: finalDescription,
     imageAltTexts: finalImageAlts,
     faqs: finalFaqs,
+    canonicalUrl,
   }
 
   const finalScoreAfter = scoreGeneratedPayload(run.beforeSnapshot, finalPayload)
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
-  const canonicalUrl = `${baseUrl}/product/${run.beforeSnapshot.slug}`
   const historyId = generateUuid()
 
   const previousFields = {
+    seoSource: run.beforeSnapshot.seoSource,
     seoTitle: run.beforeSnapshot.seoTitle,
     metaDescription: run.beforeSnapshot.metaDescription,
     focusKeyword: run.beforeSnapshot.focusKeyword,
@@ -1273,6 +1416,7 @@ export async function approveAndSaveDailyRun(params: {
   }
 
   const newFields = {
+    seoSource: activationMode === "activate_ai" ? ("ai" as const) : run.beforeSnapshot.seoSource,
     seoTitle: finalTitle,
     metaDescription: finalMetaDesc,
     focusKeyword: finalFocusKw,
@@ -1285,16 +1429,17 @@ export async function approveAndSaveDailyRun(params: {
   }
 
   if (hasDatabaseUrl) {
-    // Update only approved SEO & copy columns — never mutate slug, id, price, images, or inventory
-    await sql`
-      UPDATE products SET
-        meta_title = ${finalTitle},
-        meta_description = ${finalMetaDesc},
-        short_description = ${finalShortDesc},
-        description = ${finalDescription},
-        updated_at = NOW()
-      WHERE id = ${run.productId}
-    `
+    // REQUIREMENT #11: NEVER overwrite manual SEO columns on `products`.
+    // AI SEO is stored cleanly in `seo_metadata` + `seo_internal_links`.
+    // Only flip `products.seo_source = 'ai'` when explicitly activated by admin.
+    if (activationMode === "activate_ai") {
+      await sql`
+        UPDATE products SET
+          seo_source = 'ai',
+          updated_at = NOW()
+        WHERE id = ${run.productId}
+      `
+    }
 
     const updatedSnapshotForAudit: ProductSeoSnapshot = {
       ...run.beforeSnapshot,
@@ -1308,13 +1453,17 @@ export async function approveAndSaveDailyRun(params: {
         product_id, seo_title, meta_description, focus_keyword,
         secondary_keywords, long_tail_keywords, semantic_keywords,
         short_description, optimized_description, image_alt_texts, faqs,
-        canonical_url, search_intent, seo_score, score_breakdown, technical_audit,
+        canonical_url, search_intent, og_title, og_description, og_image,
+        twitter_title, twitter_description, twitter_image, robots_index, robots_follow,
+        related_search_terms, seo_score, score_breakdown, technical_audit,
         last_run_id, last_model, last_optimized_at, approved_by, updated_at
       ) VALUES (
         ${run.productId}, ${finalTitle}, ${finalMetaDesc}, ${finalFocusKw},
-        ${JSON.stringify(finalSecondary)}::jsonb, ${JSON.stringify(finalLongTail)}::jsonb, ${JSON.stringify(basePayload.semanticKeywords)}::jsonb,
+        ${JSON.stringify(finalSecondary)}::jsonb, ${JSON.stringify(finalLongTail)}::jsonb, ${JSON.stringify(finalSemantic)}::jsonb,
         ${finalShortDesc}, ${finalDescription}, ${JSON.stringify(finalImageAlts)}::jsonb, ${JSON.stringify(finalFaqs)}::jsonb,
-        ${canonicalUrl}, ${basePayload.searchIntent}, ${finalScoreAfter.total}, ${JSON.stringify(finalScoreAfter)}::jsonb, ${JSON.stringify(postAudit)}::jsonb,
+        ${canonicalUrl}, ${finalSearchIntent}, ${finalOgTitle}, ${finalOgDesc}, ${run.beforeSnapshot.images[0] || ""},
+        ${finalTwTitle}, ${finalTwDesc}, ${run.beforeSnapshot.images[0] || ""}, ${finalRobotsIndex}, ${finalRobotsFollow},
+        ${JSON.stringify(finalRelatedTerms)}::jsonb, ${finalScoreAfter.total}, ${JSON.stringify(finalScoreAfter)}::jsonb, ${JSON.stringify(postAudit)}::jsonb,
         ${run.id}, ${run.aiModel}, NOW(), ${params.adminEmail}, NOW()
       )
       ON CONFLICT (product_id) DO UPDATE SET
@@ -1330,6 +1479,15 @@ export async function approveAndSaveDailyRun(params: {
         faqs = EXCLUDED.faqs,
         canonical_url = EXCLUDED.canonical_url,
         search_intent = EXCLUDED.search_intent,
+        og_title = EXCLUDED.og_title,
+        og_description = EXCLUDED.og_description,
+        og_image = EXCLUDED.og_image,
+        twitter_title = EXCLUDED.twitter_title,
+        twitter_description = EXCLUDED.twitter_description,
+        twitter_image = EXCLUDED.twitter_image,
+        robots_index = EXCLUDED.robots_index,
+        robots_follow = EXCLUDED.robots_follow,
+        related_search_terms = EXCLUDED.related_search_terms,
         seo_score = EXCLUDED.seo_score,
         score_breakdown = EXCLUDED.score_breakdown,
         technical_audit = EXCLUDED.technical_audit,
@@ -1366,11 +1524,12 @@ export async function approveAndSaveDailyRun(params: {
           focusKeyword: finalFocusKw,
           secondaryKeywords: finalSecondary,
           longTailKeywords: finalLongTail,
-          semanticKeywords: basePayload.semanticKeywords,
+          semanticKeywords: finalSemantic,
         })}::jsonb,
         ${run.scoreBefore}, ${finalScoreAfter.total},
         ${run.aiProvider}, ${run.aiModel}, 'approved',
-        ${params.adminId}, ${params.adminEmail}, ${basePayload.editorialNotes}
+        ${params.adminId}, ${params.adminEmail},
+        ${`${activationMode === "activate_ai" ? "[Activated AI SEO]" : "[Saved AI Draft Only — Manual SEO Preserved]"} ${basePayload.editorialNotes}`}
       )
     `
 
@@ -1385,15 +1544,13 @@ export async function approveAndSaveDailyRun(params: {
       WHERE id = ${run.id}
     `
   } else {
-    // Update mock DB product record without touching slug/images/inventory
-    await sql`
-      UPDATE products SET
-        meta_title = ${finalTitle},
-        meta_description = ${finalMetaDesc},
-        short_description = ${finalShortDesc},
-        description = ${finalDescription}
-      WHERE id = ${run.productId}
-    `
+    if (activationMode === "activate_ai") {
+      await sql`
+        UPDATE products SET
+          seo_source = 'ai'
+        WHERE id = ${run.productId}
+      `
+    }
     const store = getInMemorySeoStore()
     store.metadata[run.productId] = {
       productId: run.productId,
@@ -1402,7 +1559,17 @@ export async function approveAndSaveDailyRun(params: {
       focusKeyword: finalFocusKw,
       secondaryKeywords: finalSecondary,
       longTailKeywords: finalLongTail,
-      semanticKeywords: basePayload.semanticKeywords,
+      semanticKeywords: finalSemantic,
+      searchIntent: finalSearchIntent,
+      ogTitle: finalOgTitle,
+      ogDescription: finalOgDesc,
+      ogImage: run.beforeSnapshot.images[0] || "",
+      twitterTitle: finalTwTitle,
+      twitterDescription: finalTwDesc,
+      twitterImage: run.beforeSnapshot.images[0] || "",
+      robotsIndex: finalRobotsIndex,
+      robotsFollow: finalRobotsFollow,
+      relatedSearchTerms: finalRelatedTerms,
       shortDescription: finalShortDesc,
       optimizedDescription: finalDescription,
       imageAltTexts: finalImageAlts,
@@ -1431,7 +1598,7 @@ export async function approveAndSaveDailyRun(params: {
         focusKeyword: finalFocusKw,
         secondaryKeywords: finalSecondary,
         longTailKeywords: finalLongTail,
-        semanticKeywords: basePayload.semanticKeywords,
+        semanticKeywords: finalSemantic,
       },
       scoreBefore: run.scoreBefore,
       scoreAfter: finalScoreAfter.total,
@@ -1441,7 +1608,7 @@ export async function approveAndSaveDailyRun(params: {
       restoredFromId: null,
       adminId: params.adminId,
       adminEmail: params.adminEmail,
-      notes: basePayload.editorialNotes,
+      notes: `${activationMode === "activate_ai" ? "[Activated AI SEO]" : "[Saved AI Draft Only — Manual SEO Preserved]"} ${basePayload.editorialNotes}`,
       createdAt: new Date().toISOString(),
     })
     const idx = store.dailyRuns.findIndex((r) => r.id === run!.id)
@@ -1463,12 +1630,10 @@ export async function approveAndSaveDailyRun(params: {
     revalidatePath("/shop")
     revalidatePath("/office")
     revalidatePath("/sitemap.xml")
-  } catch {
-    // Safe if revalidation context unavailable
-  }
+  } catch {}
 
   const updatedRun = await getTodayRun(run.runDate)
-  return { run: updatedRun || run, historyId }
+  return { run: updatedRun || run, historyId, activated: activationMode === "activate_ai" }
 }
 
 export async function rejectDailyRun(params: {
@@ -1644,24 +1809,22 @@ export async function restoreHistoryRecord(params: {
   const prev = record.previousFields || {}
   const restoredTitle = sanitizePlainText(prev.seoTitle || "", 140)
   const restoredMeta = sanitizePlainText(prev.metaDescription || "", 280)
-  const restoredShort = sanitizePlainText(prev.shortDescription || "", 400)
+  const restoredShort = sanitizePlainText(prev.shortDescription || "", 750)
   const restoredDesc = typeof prev.description === "string" ? prev.description : ""
   const restoredFocus = sanitizePlainText(prev.focusKeyword || "", 120)
   const restoredSecondary = Array.isArray(prev.secondaryKeywords) ? prev.secondaryKeywords : []
   const restoredLongTail = Array.isArray(prev.longTailKeywords) ? prev.longTailKeywords : []
   const restoredAlts = Array.isArray(prev.imageAltTexts) ? prev.imageAltTexts : []
   const restoredFaqs = Array.isArray(prev.faqs) ? prev.faqs : []
+  const restoredSource = prev.seoSource === "ai" ? "ai" : "manual"
 
   const newHistoryId = generateUuid()
 
   if (hasDatabaseUrl) {
-    // Restore previous SEO fields WITHOUT altering slug or image URLs
+    // Restore seo_source cleanly without erasing manual product copy
     await sql`
       UPDATE products SET
-        meta_title = ${restoredTitle},
-        meta_description = ${restoredMeta},
-        short_description = ${restoredShort},
-        description = ${restoredDesc},
+        seo_source = ${restoredSource},
         updated_at = NOW()
       WHERE id = ${record.productId}
     `
@@ -1695,16 +1858,13 @@ export async function restoreHistoryRecord(params: {
         ${record.scoreAfter}, ${record.scoreBefore},
         'manual-restore', 'restore', 'restored', ${record.id},
         ${params.adminId}, ${params.adminEmail},
-        ${`Restored previous SEO values from optimization ${record.id.slice(0, 8)}`}
+        ${`Restored previous SEO values & active source (${restoredSource}) from optimization ${record.id.slice(0, 8)}`}
       )
     `
   } else {
     await sql`
       UPDATE products SET
-        meta_title = ${restoredTitle},
-        meta_description = ${restoredMeta},
-        short_description = ${restoredShort},
-        description = ${restoredDesc}
+        seo_source = ${restoredSource}
       WHERE id = ${record.productId}
     `
     const store = getInMemorySeoStore()
@@ -1738,7 +1898,7 @@ export async function restoreHistoryRecord(params: {
       restoredFromId: record.id,
       adminId: params.adminId,
       adminEmail: params.adminEmail,
-      notes: `Restored previous SEO values from optimization ${record.id.slice(0, 8)}`,
+      notes: `Restored previous SEO values & active source (${restoredSource}) from optimization ${record.id.slice(0, 8)}`,
       createdAt: new Date().toISOString(),
     })
   }

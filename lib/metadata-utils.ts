@@ -56,34 +56,88 @@ export function generatePageMetadata(
 }
 
 // Generate category page metadata
-export function generateCategoryMetadata(categoryName: string, categorySlug: string): Metadata {
-  const title = `${categoryName} Furniture Online Pakistan | Revive Furniture`
-  const description = `Browse our collection of ${categoryName} furniture in Pakistan. Quality wooden ${categoryName}, affordable prices, free delivery to Lahore, Karachi, Islamabad.`
-  const keywords = [
-    categoryName,
-    `${categoryName} furniture`,
-    `${categoryName} Pakistan`,
-    `${categoryName} Lahore`,
-    `buy ${categoryName}`,
-    "furniture online",
-    "furniture Pakistan",
-  ]
+export function generateCategoryMetadata(
+  categoryName: string,
+  categorySlug: string,
+  options?: {
+    seoTitle?: string | null
+    metaDescription?: string | null
+    description?: string | null
+    keywords?: string[] | null
+    canonicalUrl?: string | null
+    ogTitle?: string | null
+    ogDescription?: string | null
+    ogImage?: string | null
+    twitterTitle?: string | null
+    twitterDescription?: string | null
+    twitterImage?: string | null
+    robotsIndex?: boolean
+    robotsFollow?: boolean
+    image?: string | null
+  },
+): Metadata {
+  const defaultTitle = `${categoryName} Furniture Online Pakistan | Revive Furniture`
+  const defaultDescription =
+    options?.description?.trim() ||
+    `Browse our collection of ${categoryName} furniture in Pakistan. Quality wooden ${categoryName}, affordable prices, delivery to Lahore, Karachi, Islamabad.`
+
+  const title = options?.seoTitle?.trim() || defaultTitle
+  const description = generateMetaDescription(options?.metaDescription?.trim() || defaultDescription, 165)
+  const keywords =
+    Array.isArray(options?.keywords) && options.keywords.length > 0
+      ? options.keywords.filter(Boolean)
+      : [
+          categoryName,
+          `${categoryName} furniture`,
+          `${categoryName} Pakistan`,
+          `${categoryName} Lahore`,
+          `buy ${categoryName}`,
+          "furniture online",
+          "furniture Pakistan",
+        ]
+
+  const canonicalUrl = options?.canonicalUrl?.trim() || `${seoConfig.baseUrl}/category/${categorySlug}`
+  const ogTitle = options?.ogTitle?.trim() || title
+  const ogDescription = generateMetaDescription(options?.ogDescription?.trim() || description, 165)
+  const ogImage = normalizeMetaImageUrl(options?.ogImage || options?.image)
+  const twitterTitle = options?.twitterTitle?.trim() || ogTitle
+  const twitterDescription = generateMetaDescription(options?.twitterDescription?.trim() || ogDescription, 165)
+  const twitterImage = normalizeMetaImageUrl(options?.twitterImage || options?.ogImage || options?.image)
 
   return {
     title,
-    description: generateMetaDescription(description),
+    description,
     keywords: generateKeywordString(keywords),
     metadataBase: new URL(seoConfig.baseUrl),
     alternates: {
-      canonical: `${seoConfig.baseUrl}/shop?category=${categorySlug}`,
+      canonical: canonicalUrl,
+    },
+    robots: {
+      index: options?.robotsIndex !== false,
+      follow: options?.robotsFollow !== false,
     },
     openGraph: {
-      title,
-      description: generateMetaDescription(description),
-      url: `${seoConfig.baseUrl}/shop?category=${categorySlug}`,
+      title: ogTitle,
+      description: ogDescription,
+      url: canonicalUrl,
       siteName: seoConfig.siteName,
+      images: [
+        {
+          url: ogImage,
+          width: 1200,
+          height: 630,
+          alt: `${categoryName} | Revive Furniture Pakistan`,
+        },
+      ],
       locale: "en_PK",
       type: "website",
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: twitterTitle,
+      description: twitterDescription,
+      images: [twitterImage],
+      creator: "@ReviveFurniturePK",
     },
   }
 }
@@ -111,6 +165,15 @@ export function generateProductMetadata(product: {
   metaDescription?: string | null
   keywords?: string[] | null
   canonicalUrl?: string | null
+  ogTitle?: string | null
+  ogDescription?: string | null
+  ogImage?: string | null
+  twitterTitle?: string | null
+  twitterDescription?: string | null
+  twitterImage?: string | null
+  robotsIndex?: boolean
+  robotsFollow?: boolean
+  primaryImageAlt?: string | null
 }): Metadata {
   const safeName = (product.name || "Furniture Product").trim()
   const safePrice = Number.isFinite(Number(product.price)) ? Number(product.price) : 0
@@ -123,7 +186,7 @@ export function generateProductMetadata(product: {
   const safeImage = normalizeMetaImageUrl(product.image)
 
   const defaultTitle = `${safeName} Online - Rs. ${safePrice} | Revive Furniture Pakistan`
-  const defaultDescription = `Buy ${safeName} online at Revive Furniture Pakistan. ${shortSnippet} Fast delivery to Lahore, Karachi, Islamabad.`
+  const defaultDescription = `Buy ${safeName} online at Revive Furniture Pakistan. ${shortSnippet} Delivery across Lahore, Karachi, Islamabad.`
 
   const title = product.metaTitle && product.metaTitle.trim() ? product.metaTitle.trim() : defaultTitle
   const description =
@@ -139,6 +202,20 @@ export function generateProductMetadata(product: {
       ? product.canonicalUrl.trim()
       : `${seoConfig.baseUrl}/product/${product.slug}`
 
+  const ogTitle = product.ogTitle && product.ogTitle.trim() ? product.ogTitle.trim() : title
+  const ogDescription =
+    product.ogDescription && product.ogDescription.trim()
+      ? generateMetaDescription(product.ogDescription.trim(), 165)
+      : description
+  const ogImage = normalizeMetaImageUrl(product.ogImage || safeImage)
+
+  const twitterTitle = product.twitterTitle && product.twitterTitle.trim() ? product.twitterTitle.trim() : ogTitle
+  const twitterDescription =
+    product.twitterDescription && product.twitterDescription.trim()
+      ? generateMetaDescription(product.twitterDescription.trim(), 165)
+      : ogDescription
+  const twitterImage = normalizeMetaImageUrl(product.twitterImage || product.ogImage || safeImage)
+
   return {
     title,
     description,
@@ -147,17 +224,21 @@ export function generateProductMetadata(product: {
     alternates: {
       canonical: canonicalUrl,
     },
+    robots: {
+      index: product.robotsIndex !== false,
+      follow: product.robotsFollow !== false,
+    },
     openGraph: {
-      title,
-      description,
+      title: ogTitle,
+      description: ogDescription,
       url: canonicalUrl,
       siteName: seoConfig.siteName,
       images: [
         {
-          url: safeImage,
+          url: ogImage,
           width: 1200,
           height: 630,
-          alt: safeName,
+          alt: product.primaryImageAlt?.trim() || safeName,
         },
       ],
       locale: "en_PK",
@@ -165,9 +246,10 @@ export function generateProductMetadata(product: {
     },
     twitter: {
       card: "summary_large_image",
-      title,
-      description,
-      images: [safeImage],
+      title: twitterTitle,
+      description: twitterDescription,
+      images: [twitterImage],
+      creator: "@ReviveFurniturePK",
     },
   }
 }

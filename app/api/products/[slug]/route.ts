@@ -1,5 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { sql } from "@/lib/db"
+import { ensureSeoSchema, getInMemorySeoStore, hasDatabaseUrl } from "@/lib/seo/db"
+import { resolveActiveProductSeo } from "@/lib/seo/resolve-active-seo"
 
 export const revalidate = 60
 
@@ -26,6 +28,7 @@ function safeJsonArray(value: unknown): any[] {
 
 export async function GET(request: NextRequest, { params }: { params: { slug: string } }) {
   try {
+    await ensureSeoSchema()
     const { slug } = params
 
     const result = await sql`
@@ -47,6 +50,27 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
         p.material,
         p.color,
         p.brand,
+        p.seo_source,
+        p.meta_title,
+        p.meta_description,
+        p.focus_keyword,
+        p.secondary_keywords,
+        p.long_tail_keywords,
+        p.semantic_keywords,
+        p.search_intent,
+        p.canonical_url,
+        p.og_title,
+        p.og_description,
+        p.og_image,
+        p.twitter_title,
+        p.twitter_description,
+        p.twitter_image,
+        p.robots_index,
+        p.robots_follow,
+        p.image_alt_texts,
+        p.faqs,
+        p.related_search_terms,
+        p.internal_links,
         p.average_rating::numeric as average_rating,
         p.review_count,
         p.is_featured,
@@ -129,56 +153,39 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
         ? [{ id: product.category_id, name: product.category_name, slug: product.category_slug }]
         : []
 
-    let seoData: any = null
+    let aiMetaRow: any = null
+    let approvedAiLinks: any[] = []
     try {
-      if (process.env.DATABASE_URL) {
+      if (hasDatabaseUrl) {
         const seoRows = await sql`
-          SELECT image_alt_texts, faqs, focus_keyword, canonical_url
-          FROM seo_metadata
-          WHERE product_id = ${product.id}
-          LIMIT 1
+          SELECT * FROM seo_metadata WHERE product_id = ${product.id} LIMIT 1
         `
+        aiMetaRow = seoRows?.[0] || null
         const linkRows = await sql`
-          SELECT target_type, target_title, target_url, anchor_text
+          SELECT target_type, target_id, target_title, target_url, anchor_text, relevance_reason
           FROM seo_internal_links
           WHERE product_id = ${product.id} AND is_approved = true
-          LIMIT 6
+          LIMIT 8
         `
-        if ((seoRows && seoRows.length > 0) || (linkRows && linkRows.length > 0)) {
-          const row = seoRows?.[0] || {}
-          seoData = {
-            focusKeyword: row.focus_keyword || null,
-            canonicalUrl: row.canonical_url || null,
-            imageAltTexts: Array.isArray(row.image_alt_texts) ? row.image_alt_texts : [],
-            faqs: Array.isArray(row.faqs) ? row.faqs : [],
-            internalLinks: (linkRows || []).map((l: any) => ({
-              targetType: l.target_type,
-              targetTitle: l.target_title,
-              targetUrl: l.target_url,
-              anchorText: l.anchor_text,
-            })),
-          }
-        }
+        approvedAiLinks = linkRows || []
       } else {
-        const g = (globalThis as any).__reviveSeoStore
-        const meta = g?.metadata?.[String(product.id)]
-        const links = g?.internalLinks?.[String(product.id)] || []
-        if (meta || links.length > 0) {
-          seoData = {
-            focusKeyword: meta?.focusKeyword || null,
-            canonicalUrl: meta?.canonicalUrl || null,
-            imageAltTexts: Array.isArray(meta?.imageAltTexts) ? meta.imageAltTexts : [],
-            faqs: Array.isArray(meta?.faqs) ? meta.faqs : [],
-            internalLinks: links.filter((l: any) => l.isApproved),
-          }
-        }
+        const store = getInMemorySeoStore()
+        aiMetaRow = store.metadata[String(product.id)] || null
+        approvedAiLinks = (store.internalLinks[String(product.id)] || []).filter((l: any) => l.isApproved)
       }
     } catch {
-      // Non-fatal if SEO tables have not been initialized yet
+      // Non-fatal fallback
     }
+
+    const resolvedSeo = resolveActiveProductSeo(product, aiMetaRow, approvedAiLinks)
 
     const transformedProduct = {
       ...product,
+      seo_source: resolvedSeo.seoSource,
+      meta_title: resolvedSeo.seoTitle || product.meta_title || "",
+      meta_description: resolvedSeo.metaDescription || product.meta_description || "",
+      short_description: resolvedSeo.shortDescription || product.short_description || "",
+      description: resolvedSeo.description || product.description || "",
       price: Number.parseFloat(product.price) || 0,
       compare_price: product.compare_price ? Number.parseFloat(product.compare_price) : null,
       average_rating: Number.parseFloat(product.average_rating) || 0,
@@ -193,7 +200,29 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
       category_slug: product.category_slug || parsedCategories[0]?.slug || null,
       category_id: product.category_id || parsedCategories[0]?.id || null,
       room_type: product.room_type_name || null,
-      seo_data: seoData,
+      seo_data: {
+        seoSource: resolvedSeo.seoSource,
+        seoTitle: resolvedSeo.seoTitle,
+        metaDescription: resolvedSeo.metaDescription,
+        focusKeyword: resolvedSeo.focusKeyword || null,
+        secondaryKeywords: resolvedSeo.secondaryKeywords,
+        longTailKeywords: resolvedSeo.longTailKeywords,
+        semanticKeywords: resolvedSeo.semanticKeywords,
+        searchIntent: resolvedSeo.searchIntent || null,
+        canonicalUrl: resolvedSeo.canonicalUrl || null,
+        ogTitle: resolvedSeo.ogTitle || null,
+        ogDescription: resolvedSeo.ogDescription || null,
+        ogImage: resolvedSeo.ogImage || null,
+        twitterTitle: resolvedSeo.twitterTitle || null,
+        twitterDescription: resolvedSeo.twitterDescription || null,
+        twitterImage: resolvedSeo.twitterImage || null,
+        robotsIndex: resolvedSeo.robotsIndex,
+        robotsFollow: resolvedSeo.robotsFollow,
+        imageAltTexts: resolvedSeo.imageAltTexts,
+        faqs: resolvedSeo.faqs,
+        relatedSearchTerms: resolvedSeo.relatedSearchTerms,
+        internalLinks: resolvedSeo.internalLinks,
+      },
     }
 
     return NextResponse.json(

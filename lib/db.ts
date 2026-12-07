@@ -2,13 +2,13 @@ import { neon } from "@neondatabase/serverless"
 
 const UNSAFE_SQL = Symbol("UNSAFE_SQL")
 
-const MOCK_CATEGORIES = [
-  { id: 1, name: "Living Room", slug: "living-room", description: "Sofas, coffee tables, and living room furniture", image_url: "/categories/center-table.jpeg", product_count: "4", is_active: true, sort_order: 1 },
-  { id: 2, name: "Bed Room", slug: "bed-room", description: "Luxury beds, wardrobes, and bedroom sets", image_url: "/categories/bed.jpeg", product_count: "3", is_active: true, sort_order: 2 },
-  { id: 3, name: "Office", slug: "office", description: "Executive desks, workstations, and office chairs", image_url: "/categories/office-table.jpeg", product_count: "5", is_active: true, sort_order: 3 },
-  { id: 4, name: "Dining & Kitchen", slug: "dining", description: "Dining tables, chairs, and tea trolleys", image_url: "/categories/dining-table.jpeg", product_count: "3", is_active: true, sort_order: 4 },
-  { id: 5, name: "Chairs & Stools", slug: "chairs-stools", description: "Ergonomic chairs, lounge chairs, and bar stools", image_url: "/categories/office-chair.webp", product_count: "4", is_active: true, sort_order: 5 },
-  { id: 6, name: "Home Decor", slug: "home-decor", description: "Accent tables, decor pieces, and shelving", image_url: "/categories/office-decor.jpeg", product_count: "2", is_active: true, sort_order: 6 },
+const MOCK_CATEGORIES: any[] = [
+  { id: 1, name: "Living Room", slug: "living-room", description: "Sofas, coffee tables, and living room furniture", image_url: "/categories/center-table.jpeg", product_count: "4", is_active: true, sort_order: 1, seo_source: "manual", robots_index: true, robots_follow: true },
+  { id: 2, name: "Bed Room", slug: "bed-room", description: "Luxury beds, wardrobes, and bedroom sets", image_url: "/categories/bed.jpeg", product_count: "3", is_active: true, sort_order: 2, seo_source: "manual", robots_index: true, robots_follow: true },
+  { id: 3, name: "Office", slug: "office", description: "Executive desks, workstations, and office chairs", image_url: "/categories/office-table.jpeg", product_count: "5", is_active: true, sort_order: 3, seo_source: "manual", robots_index: true, robots_follow: true },
+  { id: 4, name: "Dining & Kitchen", slug: "dining", description: "Dining tables, chairs, and tea trolleys", image_url: "/categories/dining-table.jpeg", product_count: "3", is_active: true, sort_order: 4, seo_source: "manual", robots_index: true, robots_follow: true },
+  { id: 5, name: "Chairs & Stools", slug: "chairs-stools", description: "Ergonomic chairs, lounge chairs, and bar stools", image_url: "/categories/office-chair.webp", product_count: "4", is_active: true, sort_order: 5, seo_source: "manual", robots_index: true, robots_follow: true },
+  { id: 6, name: "Home Decor", slug: "home-decor", description: "Accent tables, decor pieces, and shelving", image_url: "/categories/office-decor.jpeg", product_count: "2", is_active: true, sort_order: 6, seo_source: "manual", robots_index: true, robots_follow: true },
 ]
 
 const MOCK_ROOM_TYPES = [
@@ -441,6 +441,7 @@ interface MockDbState {
   orderItems: any[]
   orderStatusHistory: any[]
   nextProductId: number
+  nextCategoryId: number
   nextOrderId: number
   nextOrderItemId: number
   nextStatusHistoryId: number
@@ -451,7 +452,12 @@ const globalForMock = globalThis as unknown as { __reviveMockDb?: MockDbState }
 function getMockDb(): MockDbState {
   if (!globalForMock.__reviveMockDb) {
     globalForMock.__reviveMockDb = {
-      products: INITIAL_MOCK_PRODUCTS.map((p) => ({ ...p })),
+      products: INITIAL_MOCK_PRODUCTS.map((p) => ({
+        seo_source: "manual",
+        robots_index: true,
+        robots_follow: true,
+        ...p,
+      })),
       categories: MOCK_CATEGORIES.map((c) => ({ ...c })),
       roomTypes: MOCK_ROOM_TYPES.map((r) => ({ ...r })),
       blogPosts: MOCK_BLOG_POSTS.map((b) => ({ ...b })),
@@ -460,6 +466,7 @@ function getMockDb(): MockDbState {
       orderItems: [],
       orderStatusHistory: [],
       nextProductId: 11,
+      nextCategoryId: 7,
       nextOrderId: 1,
       nextOrderItemId: 1,
       nextStatusHistoryId: 1,
@@ -582,6 +589,9 @@ function handleTaggedMutation(strings: TemplateStringsArray, values: any[]): any
         id: db.nextProductId++,
         average_rating: 0,
         review_count: 0,
+        seo_source: "manual",
+        robots_index: true,
+        robots_follow: true,
         categories: [],
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -589,9 +599,44 @@ function handleTaggedMutation(strings: TemplateStringsArray, values: any[]): any
       cols.forEach((col, i) => {
         if (i < values.length) record[col] = values[i]
       })
+      if (record.category_id) {
+        const cat = db.categories.find((c) => String(c.id) === String(record.category_id))
+        if (cat) {
+          record.category_name = cat.name
+          record.category_slug = cat.slug
+          record.categories = [{ id: cat.id, name: cat.name, slug: cat.slug }]
+        }
+      }
       db.products.unshift(record)
       return [{ id: record.id, name: record.name, sku: record.sku, slug: record.slug }]
     }
+  }
+
+  // INSERT INTO product_categories (product_id, category_id)
+  if (lower.startsWith("insert into product_categories")) {
+    const [prodId, catId] = values
+    const prod = db.products.find((p) => String(p.id) === String(prodId))
+    const cat = db.categories.find((c) => String(c.id) === String(catId))
+    if (prod && cat) {
+      const existing = Array.isArray(prod.categories) ? prod.categories : []
+      if (!existing.some((c: any) => String(c.id) === String(cat.id))) {
+        prod.categories = [...existing, { id: cat.id, name: cat.name, slug: cat.slug }]
+      }
+      if (!prod.category_id) {
+        prod.category_id = cat.id
+        prod.category_name = cat.name
+        prod.category_slug = cat.slug
+      }
+    }
+    return []
+  }
+
+  // DELETE FROM product_categories WHERE product_id = ?
+  if (lower.startsWith("delete from product_categories")) {
+    const prodId = values[0]
+    const prod = db.products.find((p) => String(p.id) === String(prodId))
+    if (prod) prod.categories = []
+    return []
   }
 
   // DELETE FROM products WHERE id = ?
@@ -601,6 +646,74 @@ function handleTaggedMutation(strings: TemplateStringsArray, values: any[]): any
     if (idx === -1) return []
     const [removed] = db.products.splice(idx, 1)
     return [{ id: removed.id, slug: removed.slug }]
+  }
+
+  // INSERT INTO categories (...) VALUES (...)
+  if (lower.startsWith("insert into categories")) {
+    const colListMatch = fullSql.match(/insert into categories\s*\(([^)]+)\)/i)
+    if (colListMatch) {
+      const cols = colListMatch[1].split(",").map((c) => c.trim().toLowerCase())
+      const record: Record<string, any> = {
+        id: db.nextCategoryId++,
+        is_active: true,
+        sort_order: 0,
+        seo_source: "manual",
+        robots_index: true,
+        robots_follow: true,
+        product_count: "0",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }
+      const valuesMatch = fullSql.match(/values\s*\(([\s\S]+)\)\s*(?:returning|$)/i)
+      if (valuesMatch) {
+        const rawArgs = valuesMatch[1].split(",").map((s) => s.trim())
+        let valIdx = 0
+        cols.forEach((col, i) => {
+          const expr = rawArgs[i] || ""
+          if (expr === "true") record[col] = true
+          else if (expr === "false") record[col] = false
+          else if (/^\d+$/.test(expr)) record[col] = Number(expr)
+          else if (valIdx < values.length) record[col] = values[valIdx++]
+        })
+      } else {
+        cols.forEach((col, i) => {
+          if (i < values.length) record[col] = values[i]
+        })
+      }
+      db.categories.push(record)
+      return [record]
+    }
+  }
+
+  // UPDATE categories SET ... WHERE id = ?
+  if (lower.startsWith("update categories set")) {
+    let whereId: any = null
+    const updates: Record<string, any> = {}
+    let inWhere = false
+    for (let i = 0; i < values.length; i++) {
+      const seg = strings[i]
+      if (/\bwhere\b/i.test(seg)) inWhere = true
+      const colMatch = seg.match(/(\w+)\s*=\s*$/i)
+      if (colMatch) {
+        const col = colMatch[1].toLowerCase()
+        if (inWhere && col === "id") whereId = values[i]
+        else if (!inWhere) updates[col] = values[i]
+      }
+    }
+    const idx = db.categories.findIndex((c) => String(c.id) === String(whereId))
+    if (idx === -1) return []
+    const updated = { ...db.categories[idx], ...updates, updated_at: new Date().toISOString() }
+    db.categories[idx] = updated
+    return [updated]
+  }
+
+  // DELETE FROM categories WHERE id = ?
+  if (lower.startsWith("delete from categories")) {
+    const whereId = values[0]
+    const idx = db.categories.findIndex((c) => String(c.id) === String(whereId))
+    if (idx === -1) return []
+    const [removed] = db.categories.splice(idx, 1)
+    return [removed]
   }
 
 
@@ -823,7 +936,7 @@ function runMockQuery(queryText: string): any[] {
       } else if (qLower.includes("continue_selling = true")) {
         countVal = db.products.filter((p) => Boolean(p.continue_selling)).length
       } else {
-        countVal = db.products.length
+        countVal = filterMockProducts(db, q, qLower).length
       }
     } else if (qLower.includes("from categories")) countVal = db.categories.length
     else if (qLower.includes("from blog_posts")) countVal = db.blogPosts.length
@@ -924,8 +1037,23 @@ function runMockQuery(queryText: string): any[] {
     return filtered
   }
 
-  // Category lookup (e.g., search route checking direct category match before product search)
-  if (qLower.includes("from categories") && !qLower.includes("from products")) {
+  // Category lookup (e.g., search route, slug lookup, admin categories)
+  if (qLower.includes("from categories") && !qLower.includes("from products") && !qLower.includes("join products")) {
+    const slugMatch = q.match(/(?:lower\()?(?:c\.)?slug\)?\s*=\s*(?:lower\()?'([^']+)'\)?/i)
+    if (slugMatch) {
+      const targetSlug = slugMatch[1].toLowerCase()
+      const notIdMatch = q.match(/(?:c\.)?id(?:::text)?\s*(?:!=|<>)\s*'?([^'\s)]+)'?/i)
+      return db.categories.filter(
+        (c) =>
+          c.slug.toLowerCase() === targetSlug &&
+          (!notIdMatch || String(c.id) !== notIdMatch[1]) &&
+          (!qLower.includes("is_active = true") || c.is_active !== false),
+      )
+    }
+    const idMatch = q.match(/where\s+(?:c\.)?id(?:::text)?\s*=\s*'?([^'\s)]+)'?/i)
+    if (idMatch) {
+      return db.categories.filter((c) => String(c.id) === idMatch[1])
+    }
     const ilikeMatch = q.match(/name\s+ilike\s+'([^']+)'/i)
     if (ilikeMatch) {
       const needle = ilikeMatch[1].replace(/%/g, "").toLowerCase()
@@ -936,7 +1064,9 @@ function runMockQuery(queryText: string): any[] {
           : c.name.toLowerCase().includes(needle) || c.slug.toLowerCase().includes(needle),
       )
     }
-    return [...db.categories]
+    return qLower.includes("is_active = true")
+      ? db.categories.filter((c) => c.is_active !== false)
+      : [...db.categories]
   }
 
   if (qLower.includes("from products")) {
@@ -952,70 +1082,37 @@ function runMockQuery(queryText: string): any[] {
       return db.products.filter((p) => String(p.id) === idMatch[1])
     }
 
-    let filtered = [...db.products]
+    let filtered = filterMockProducts(db, q, qLower)
 
-    if (qLower.includes("p.status = 'active'")) {
-      filtered = filtered.filter((p) => p.status === "active")
-    }
-
-    const catSlugMatch = q.match(/cat\.slug\s*=\s*'([^']+)'/i)
-    if (catSlugMatch) {
-      filtered = filtered.filter(
-        (p) =>
-          p.category_slug === catSlugMatch[1] ||
-          (Array.isArray(p.categories) && p.categories.some((c: any) => c.slug === catSlugMatch[1])),
-      )
-    }
-
-    const catIdMatch = q.match(/c\.id\s*=\s*'?(\d+)'?/i)
-    if (catIdMatch) {
-      filtered = filtered.filter(
-        (p) =>
-          String(p.category_id) === catIdMatch[1] ||
-          (Array.isArray(p.categories) && p.categories.some((c: any) => String(c.id) === catIdMatch[1])),
-      )
-    }
-
-    const roomSlugMatch = q.match(/rt\.slug\s*=\s*'([^']+)'/i)
-    if (roomSlugMatch) {
-      filtered = filtered.filter((p) => p.room_type_slug === roomSlugMatch[1])
-    }
-
-    const ilikeMatch = q.match(/ilike\s+'%([^%']+)%'/i)
-    if (ilikeMatch) {
-      const needle = ilikeMatch[1].toLowerCase()
-      filtered = filtered.filter((p) => {
-        const hay = [
-          p.name,
-          p.description,
-          p.short_description,
-          p.sku,
-          p.material,
-          p.color,
-          p.brand,
-          p.category_name,
-          p.room_type_name,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase()
-        return hay.includes(needle)
+    const exactSkuMatch = q.match(/lower\(trim\(coalesce\(p\.sku,\s*''\)\)\)\s*=\s*lower\('([^']+)'\)/i)
+    if (exactSkuMatch) {
+      const exactTerm = exactSkuMatch[1].toLowerCase()
+      const compactTerm = exactTerm.replace(/[^a-z0-9]+/g, "")
+      filtered.sort((a, b) => {
+        const skuA = String(a.sku || "").trim().toLowerCase()
+        const skuB = String(b.sku || "").trim().toLowerCase()
+        const rank = (p: any, sku: string) => {
+          if (sku === exactTerm) return 0
+          if (String(p.id) === exactTerm) return 1
+          if (compactTerm && sku.replace(/[^a-z0-9]+/g, "") === compactTerm) return 2
+          if (sku.startsWith(exactTerm)) return 3
+          if (String(p.name || "").toLowerCase().startsWith(exactTerm)) return 4
+          return 5
+        }
+        return rank(a, skuA) - rank(b, skuB)
       })
     }
 
-    if (qLower.includes("is_trending = true")) filtered = filtered.filter((p) => p.is_trending)
-    if (qLower.includes("is_deal_of_day = true")) filtered = filtered.filter((p) => p.is_deal_of_day)
-    if (qLower.includes("is_best_seller = true")) filtered = filtered.filter((p) => p.is_best_seller)
-    if (qLower.includes("is_featured = true")) filtered = filtered.filter((p) => p.is_featured)
-    if (qLower.includes("is_hot_selling = true")) filtered = filtered.filter((p) => p.is_hot_selling)
-    if (qLower.includes("is_latest = true")) filtered = filtered.filter((p) => p.is_latest)
-
+    const offsetMatch = q.match(/offset\s+(\d+)/i)
+    const offset = offsetMatch ? Math.max(0, Number.parseInt(offsetMatch[1], 10) || 0) : 0
     const limitMatch = q.match(/limit\s+(\d+)/i)
     if (limitMatch) {
       const limit = Number.parseInt(limitMatch[1], 10)
       if (Number.isFinite(limit) && limit > 0) {
-        filtered = filtered.slice(0, limit)
+        filtered = filtered.slice(offset, offset + limit)
       }
+    } else if (offset > 0) {
+      filtered = filtered.slice(offset)
     }
 
     return filtered
@@ -1038,6 +1135,139 @@ function runMockQuery(queryText: string): any[] {
   }
 
   return []
+}
+
+function filterMockProducts(db: MockDbState, q: string, qLower: string): any[] {
+  let filtered = [...db.products]
+
+  if (qLower.includes("p.status = 'active'")) {
+    filtered = filtered.filter((p) => p.status === "active")
+  }
+
+  const statusLowerMatch = q.match(/lower\(coalesce\(p\.status,\s*'active'\)\)\s*=\s*'([^']+)'/i)
+  if (statusLowerMatch) {
+    const targetStatus = statusLowerMatch[1].toLowerCase()
+    filtered = filtered.filter((p) => String(p.status || "active").toLowerCase() === targetStatus)
+  }
+
+  const cteCatMatch = q.match(/where\s+lower\(slug\)\s*=\s*lower\('([^']+)'\)\s+or\s+id::text\s*=\s*'([^']+)'/i)
+  if (cteCatMatch) {
+    const targetCat = cteCatMatch[1].toLowerCase()
+    const matchedCatIds = new Set(
+      db.categories
+        .filter((c) => String(c.slug).toLowerCase() === targetCat || String(c.id).toLowerCase() === targetCat)
+        .map((c) => String(c.id)),
+    )
+    // Include descendant categories if any exist
+    let added = true
+    while (added) {
+      added = false
+      for (const c of db.categories) {
+        if (c.parent_id && matchedCatIds.has(String(c.parent_id)) && !matchedCatIds.has(String(c.id))) {
+          matchedCatIds.add(String(c.id))
+          added = true
+        }
+      }
+    }
+    filtered = filtered.filter(
+      (p) =>
+        (p.category_id !== null && p.category_id !== undefined && matchedCatIds.has(String(p.category_id))) ||
+        String(p.category_slug || "").toLowerCase() === targetCat ||
+        (Array.isArray(p.categories) &&
+          p.categories.some(
+            (c: any) =>
+              matchedCatIds.has(String(c.id)) || String(c.slug || "").toLowerCase() === targetCat,
+          )),
+    )
+  }
+
+  const catSlugMatch = q.match(/cat\.slug\s*=\s*'([^']+)'/i)
+  if (catSlugMatch) {
+    filtered = filtered.filter(
+      (p) =>
+        p.category_slug === catSlugMatch[1] ||
+        (Array.isArray(p.categories) && p.categories.some((c: any) => c.slug === catSlugMatch[1])),
+    )
+  }
+
+  const catIdMatch = q.match(/c\.id\s*=\s*'?(\d+)'?/i)
+  if (catIdMatch) {
+    filtered = filtered.filter(
+      (p) =>
+        String(p.category_id) === catIdMatch[1] ||
+        (Array.isArray(p.categories) && p.categories.some((c: any) => String(c.id) === catIdMatch[1])),
+    )
+  }
+
+  const roomSlugMatch = q.match(/rt\.slug\s*=\s*'([^']+)'/i)
+  if (roomSlugMatch) {
+    filtered = filtered.filter((p) => p.room_type_slug === roomSlugMatch[1])
+  }
+
+  const ilikeMatch = q.match(/ilike\s+'%((?:[^'%\\]|\\.|'')+)%'/i)
+  if (ilikeMatch) {
+    const rawNeedle = ilikeMatch[1].replace(/''/g, "'").replace(/\\([%_\\])/g, "$1").toLowerCase()
+    const compactNeedle = rawNeedle.replace(/[^a-z0-9]+/g, "")
+    filtered = filtered.filter((p) => {
+      const catNames = Array.isArray(p.categories)
+        ? p.categories.map((c: any) => `${c.name || ""} ${c.slug || ""}`).join(" ")
+        : ""
+      const tagsStr = Array.isArray(p.tags) ? p.tags.join(" ") : String(p.tags || "")
+      const hay = [
+        p.id,
+        p.name,
+        p.slug,
+        p.description,
+        p.short_description,
+        p.sku,
+        p.material,
+        p.color,
+        p.brand,
+        p.category_name,
+        p.category_slug,
+        catNames,
+        tagsStr,
+        p.room_type_name,
+      ]
+        .filter((v) => v !== null && v !== undefined && v !== "")
+        .join(" ")
+        .toLowerCase()
+      if (hay.includes(rawNeedle)) return true
+      if (compactNeedle.length >= 2) {
+        const skuCompact = String(p.sku || "").toLowerCase().replace(/[^a-z0-9]+/g, "")
+        const nameCompact = String(p.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "")
+        const slugCompact = String(p.slug || "").toLowerCase().replace(/[^a-z0-9]+/g, "")
+        return (
+          skuCompact.includes(compactNeedle) ||
+          nameCompact.includes(compactNeedle) ||
+          slugCompact.includes(compactNeedle)
+        )
+      }
+      return false
+    })
+  }
+
+  if (qLower.includes("is_trending = true")) filtered = filtered.filter((p) => p.is_trending)
+  if (qLower.includes("is_deal_of_day = true")) filtered = filtered.filter((p) => p.is_deal_of_day)
+  if (qLower.includes("is_best_seller = true")) filtered = filtered.filter((p) => p.is_best_seller)
+  if (qLower.includes("is_featured = true")) filtered = filtered.filter((p) => p.is_featured)
+  if (qLower.includes("is_hot_selling = true")) filtered = filtered.filter((p) => p.is_hot_selling)
+  if (qLower.includes("is_latest = true")) filtered = filtered.filter((p) => p.is_latest)
+
+  return filtered
+}
+
+function interpolateParams(queryText: string, params?: any[]): string {
+  if (!params || params.length === 0) return queryText
+  return queryText.replace(/\$(\d+)/g, (match, numStr) => {
+    const idx = Number.parseInt(numStr, 10) - 1
+    if (idx < 0 || idx >= params.length) return match
+    const val = params[idx]
+    if (val === null || val === undefined) return "NULL"
+    if (typeof val === "number" || typeof val === "boolean") return String(val)
+    if (Array.isArray(val)) return `ARRAY[${val.map((v) => `'${String(v).replace(/'/g, "''")}'`).join(",")}]`
+    return `'${String(val).replace(/'/g, "''")}'`
+  })
 }
 
 function buildSqlText(strings: TemplateStringsArray, values: any[]): string {
@@ -1071,8 +1301,8 @@ function createMockSql(): any {
     return runMockQuery(queryText)
   }
 
-  mockSql.query = async (queryText: string, _params?: any[]) => {
-    return runMockQuery(queryText)
+  mockSql.query = async (queryText: string, params?: any[]) => {
+    return runMockQuery(interpolateParams(queryText, params))
   }
 
   mockSql.unsafe = (queryText: string) => {

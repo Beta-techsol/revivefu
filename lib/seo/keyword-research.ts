@@ -2,7 +2,7 @@ import { sql } from "@/lib/db"
 import { ensureSeoSchema, getInMemorySeoStore, getSeoSettings, hasDatabaseUrl, safeJsonParse } from "./db"
 import { fetchGa4ProductMetrics } from "./ga4"
 import { fetchGscProductData } from "./gsc"
-import type { KeywordResearchData, ProductSeoSnapshot } from "./types"
+import type { CategorySeoSnapshot, KeywordResearchData, ProductSeoSnapshot } from "./types"
 
 export interface CatalogLinkContext {
   officeCategories: Array<{ id: string; name: string; slug: string }>
@@ -10,9 +10,46 @@ export interface CatalogLinkContext {
   relevantBlogs: Array<{ id: string; title: string; slug: string; category: string | null }>
 }
 
-/**
- * Fetches live Google Autocomplete suggestions for Pakistan (gl=pk&hl=en) with a bounded timeout.
- */
+const PAKISTAN_CITIES = ["Lahore", "Karachi", "Islamabad", "Rawalpindi", "Faisalabad"]
+
+function buildFurnitureAttributesContext(product: ProductSeoSnapshot): {
+  entities: string[]
+  marketOpportunityNotes: string[]
+} {
+  const entities = new Set<string>([
+    product.name,
+    product.categoryName || "Furniture",
+    product.brand || "Revive Furniture",
+    "Pakistan",
+  ])
+  if (product.material) entities.add(product.material)
+  if (product.color) entities.add(product.color)
+  if (product.roomType) entities.add(product.roomType)
+  for (const c of product.allCategories || []) {
+    if (c.name) entities.add(c.name)
+  }
+
+  const notes: string[] = [
+    `Price positioning: PKR ${Number(product.price || 0).toLocaleString()}`,
+    `Primary category scope: ${product.categoryName || "Furniture"}`,
+    `City relevance candidates when natural: ${PAKISTAN_CITIES.slice(0, 3).join(", ")}`,
+  ]
+  if (product.material) notes.push(`Confirmed material: ${product.material}`)
+  else notes.push("Material not specified in database — avoid inventing wood, fabric, or metal claims.")
+
+  if (product.color) notes.push(`Confirmed color/finish: ${product.color}`)
+  else notes.push("Color/finish not specified — omit color claims unless grounded.")
+
+  if (!product.dimensions) {
+    notes.push("Dimensions not specified — never fabricate measurements.")
+  }
+
+  return {
+    entities: Array.from(entities).filter(Boolean),
+    marketOpportunityNotes: notes,
+  }
+}
+
 async function fetchGoogleAutocomplete(queries: string[]): Promise<{ suggestions: string[]; requestsMade: number }> {
   const suggestions = new Set<string>()
   const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter((q) => q.length >= 3))).slice(0, 3)
@@ -38,7 +75,7 @@ async function fetchGoogleAutocomplete(queries: string[]): Promise<{ suggestions
         }
       }
     } catch {
-      // Autocomplete is opportunistic; never fail the pipeline if unavailable
+      // Opportunistic lookup; never fail the pipeline
     } finally {
       clearTimeout(timer)
     }
@@ -47,6 +84,65 @@ async function fetchGoogleAutocomplete(queries: string[]): Promise<{ suggestions
   return {
     suggestions: Array.from(suggestions).slice(0, 18),
     requestsMade: uniqueQueries.length,
+  }
+}
+
+async function fetchExternalSerpSignals(query: string): Promise<{
+  serpStatus: "available" | "unavailable"
+  serpNote: string
+  competitorInsights: string[]
+}> {
+  const serperKey = process.env.SERPER_API_KEY?.trim()
+  if (!serperKey) {
+    return {
+      serpStatus: "unavailable",
+      serpNote:
+        "External SERP API (SERPER_API_KEY) is not configured. Using Google Search Console, GA4, Google Autocomplete (PK), and verified catalog attributes only.",
+      competitorInsights: [],
+    }
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 4500)
+  try {
+    const resp = await fetch("https://google.serper.dev/search", {
+      method: "POST",
+      headers: {
+        "X-API-KEY": serperKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ q: query, gl: "pk", hl: "en", num: 5 }),
+      signal: controller.signal,
+    })
+    if (!resp.ok) {
+      return {
+        serpStatus: "unavailable",
+        serpNote: `SERP lookup returned HTTP ${resp.status}; continuing with GSC/GA4/Autocomplete signals.`,
+        competitorInsights: [],
+      }
+    }
+    const json = await resp.json()
+    const organic = Array.isArray(json?.organic) ? json.organic : []
+    const insights = organic
+      .slice(0, 5)
+      .map((item: any) => `${String(item.title || "").trim()} (${String(item.link || "").replace(/^https?:\/\//, "").split("/")[0]})`)
+      .filter(Boolean)
+    return {
+      serpStatus: insights.length > 0 ? "available" : "unavailable",
+      serpNote:
+        insights.length > 0
+          ? `Inspected ${insights.length} live Pakistan SERP results via Serper.`
+          : "Serper returned no organic competitor snippets for this query.",
+      competitorInsights: insights,
+    }
+  } catch {
+    return {
+      serpStatus: "unavailable",
+      serpNote: "Live SERP request timed out or failed; falling back to GSC/GA4/Autocomplete without fabricated SERP data.",
+      competitorInsights: [],
+    }
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -131,6 +227,56 @@ export async function fetchCatalogLinkContext(
   }
 }
 
+export async function fetchCategoryLinkContext(category: CategorySeoSnapshot): Promise<CatalogLinkContext> {
+  let otherCategories: Array<{ id: string; name: string; slug: string }> = []
+  let relevantBlogs: Array<{ id: string; title: string; slug: string; category: string | null }> = []
+
+  try {
+    const allCats = await sql`SELECT id::text as id, name, slug FROM categories WHERE is_active = true`
+    otherCategories = (allCats || [])
+      .filter((c: any) => String(c.id) !== category.categoryId)
+      .slice(0, 8)
+      .map((c: any) => ({
+        id: String(c.id),
+        name: String(c.name),
+        slug: String(c.slug),
+      }))
+
+    const blogRows = hasDatabaseUrl
+      ? await sql`
+          SELECT id::text as id, title, slug, category
+          FROM blog_posts
+          WHERE status = 'published'
+          ORDER BY published_at DESC NULLS LAST, created_at DESC
+          LIMIT 8
+        `
+      : await sql`SELECT * FROM blog_posts`
+
+    relevantBlogs = (blogRows || [])
+      .filter((b: any) => !b.status || b.status === "published")
+      .slice(0, 6)
+      .map((b: any) => ({
+        id: String(b.id),
+        title: String(b.title),
+        slug: String(b.slug),
+        category: b.category || null,
+      }))
+  } catch (err) {
+    console.warn("Non-fatal error fetching category internal link context:", err)
+  }
+
+  return {
+    officeCategories: otherCategories,
+    relatedProducts: category.sampleProducts.map((p) => ({
+      id: p.id,
+      name: p.name,
+      slug: p.slug,
+      categoryName: category.name,
+    })),
+    relevantBlogs,
+  }
+}
+
 export async function getCachedResearch(productId: string): Promise<KeywordResearchData | null> {
   await ensureSeoSchema()
   if (!hasDatabaseUrl) {
@@ -179,6 +325,12 @@ export async function getCachedResearch(productId: string): Promise<KeywordResea
     autocompleteSuggestions: safeJsonParse(r.autocomplete_suggestions, []),
     dataSources: safeJsonParse(r.data_sources, []),
     insufficientGscData: Boolean(r.insufficient_gsc_data),
+    serpStatus: r.serp_status === "available" ? "available" : "unavailable",
+    serpNote:
+      r.serp_note ||
+      "SERP data unavailable unless Serper API is configured; research relies on GSC, GA4, Autocomplete (PK), and catalog facts.",
+    competitorInsights: safeJsonParse(r.competitor_insights, []),
+    marketOpportunityNotes: safeJsonParse(r.market_opportunity_notes, []),
     cachedAt: new Date(r.created_at).toISOString(),
     expiresAt: new Date(r.expires_at).toISOString(),
   }
@@ -195,7 +347,8 @@ export async function saveKeywordResearch(data: KeywordResearchData): Promise<vo
     INSERT INTO seo_keyword_research (
       product_id, focus_keyword, secondary_keywords, long_tail_keywords, semantic_keywords,
       search_intent, entities, user_questions, intent_gaps,
-      gsc_data, ga4_data, autocomplete_suggestions, data_sources, insufficient_gsc_data, expires_at
+      gsc_data, ga4_data, autocomplete_suggestions, data_sources, insufficient_gsc_data,
+      serp_status, serp_note, competitor_insights, market_opportunity_notes, expires_at
     ) VALUES (
       ${data.productId},
       ${data.focusKeyword},
@@ -211,6 +364,10 @@ export async function saveKeywordResearch(data: KeywordResearchData): Promise<vo
       ${JSON.stringify(data.autocompleteSuggestions)}::jsonb,
       ${JSON.stringify(data.dataSources)}::jsonb,
       ${data.insufficientGscData},
+      ${data.serpStatus},
+      ${data.serpNote},
+      ${JSON.stringify(data.competitorInsights || [])}::jsonb,
+      ${JSON.stringify(data.marketOpportunityNotes || [])}::jsonb,
       ${data.expiresAt}
     )
   `
@@ -242,25 +399,30 @@ export async function gatherProductResearchWithMeta(
     product.categoryName ? `${product.categoryName} Lahore` : `${product.name} Lahore`,
   ]
 
-  // Fetch GSC, GA4, and Google Autocomplete concurrently within bounded timeouts
-  const [gscData, ga4Data, autocompleteRes] = await Promise.all([
+  const attrCtx = buildFurnitureAttributesContext(product)
+
+  const [gscData, ga4Data, autocompleteRes, serpRes] = await Promise.all([
     fetchGscProductData(product.productUrl),
     fetchGa4ProductMetrics(product.slug),
     fetchGoogleAutocomplete(seedQueries),
+    fetchExternalSerpSignals(`${product.name} price in Pakistan`),
   ])
 
   const autocompleteSuggestions = autocompleteRes.suggestions
-  const dataSources: string[] = ["Catalog Specifications & Category Context"]
+  const dataSources: string[] = ["Catalog Specifications & Furniture Taxonomy"]
   if (gscData.available && !gscData.insufficientData) {
     dataSources.unshift("Google Search Console (Actual Queries)")
   } else if (gscData.available) {
-    dataSources.push("Google Search Console (Connected - Insufficient Product Impressions)")
+    dataSources.push("Google Search Console (Connected - Low Product Impressions)")
   }
   if (ga4Data.available) {
     dataSources.push("Google Analytics 4 (Organic Landing Metrics)")
   }
   if (autocompleteSuggestions.length > 0) {
     dataSources.push("Google Autocomplete (PK)")
+  }
+  if (serpRes.serpStatus === "available") {
+    dataSources.push("Live SERP Competitor Results (PK)")
   }
 
   const now = new Date()
@@ -276,16 +438,20 @@ export async function gatherProductResearchWithMeta(
     focusKeyword: defaultFocus,
     secondaryKeywords: product.secondaryKeywords,
     longTailKeywords: autocompleteSuggestions.slice(0, 6),
-    semanticKeywords: [],
-    searchIntent: "Commercial Investigation & Transactional",
-    entities: [product.name, product.categoryName || "Office Furniture", product.material || "", "Pakistan"].filter(Boolean),
-    userQuestions: [],
+    semanticKeywords: product.semanticKeywords,
+    searchIntent: product.searchIntent || "Commercial Investigation & Transactional",
+    entities: attrCtx.entities,
+    userQuestions: product.relatedSearchTerms || [],
     intentGaps: [],
     gscData,
     ga4Data,
     autocompleteSuggestions,
     dataSources,
     insufficientGscData: gscData.insufficientData,
+    serpStatus: serpRes.serpStatus,
+    serpNote: serpRes.serpNote,
+    competitorInsights: serpRes.competitorInsights,
+    marketOpportunityNotes: attrCtx.marketOpportunityNotes,
     cachedAt: now.toISOString(),
     expiresAt: expiresAt.toISOString(),
   }

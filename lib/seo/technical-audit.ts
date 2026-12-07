@@ -1,9 +1,9 @@
-import { stripHtmlToText } from "./security"
-import type { ProductSeoSnapshot, TechnicalAuditResult, TechnicalCheckItem } from "./types"
+import { stripHtmlToText } from "./html-sanitizer"
+import type { CategorySeoSnapshot, ProductSeoSnapshot, SeoFaqItem, TechnicalAuditResult, TechnicalCheckItem } from "./types"
 
 export function buildValidatedProductJsonLd(product: ProductSeoSnapshot): Record<string, unknown> {
   const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
-  const canonicalUrl = `${baseUrl}/product/${product.slug}`
+  const canonicalUrl = product.canonicalUrl?.trim() || `${baseUrl}/product/${product.slug}`
 
   const resolvedImages = (product.images.length > 0 ? product.images : ["/google.jpg"]).map((img) => {
     if (img.startsWith("http://") || img.startsWith("https://")) return img
@@ -47,7 +47,6 @@ export function buildValidatedProductJsonLd(product: ProductSeoSnapshot): Record
     },
   }
 
-  // Genuine ratings only — never fabricate aggregate ratings when reviewCount <= 0
   if (product.reviewCount > 0 && product.averageRating > 0) {
     schema.aggregateRating = {
       "@type": "AggregateRating",
@@ -73,7 +72,7 @@ export function buildValidatedBreadcrumbJsonLd(product: ProductSeoSnapshot): Rec
       "@type": "ListItem",
       position: 3,
       name: product.categoryName,
-      item: `${baseUrl}/shop?category=${encodeURIComponent(product.categorySlug)}`,
+      item: `${baseUrl}/category/${encodeURIComponent(product.categorySlug)}`,
     })
   }
 
@@ -91,12 +90,50 @@ export function buildValidatedBreadcrumbJsonLd(product: ProductSeoSnapshot): Rec
   }
 }
 
+export function buildValidatedFaqJsonLd(faqs: SeoFaqItem[]): Record<string, unknown> | null {
+  const clean = (faqs || []).filter((f) => f.question?.trim() && f.answer?.trim())
+  if (clean.length === 0) return null
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: clean.map((f) => ({
+      "@type": "Question",
+      name: f.question.trim(),
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: f.answer.trim(),
+      },
+    })),
+  }
+}
+
+export function buildValidatedCollectionJsonLd(category: CategorySeoSnapshot): Record<string, unknown> {
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const canonicalUrl = category.canonicalUrl?.trim() || `${baseUrl}/category/${category.slug}`
+  return {
+    "@context": "https://schema.org",
+    "@type": "CollectionPage",
+    name: category.name,
+    url: canonicalUrl,
+    description: stripHtmlToText(category.shortIntro) || category.metaDescription || category.description || category.name,
+    numberOfItems: category.productCount,
+    mainEntity: {
+      "@type": "ItemList",
+      itemListElement: category.sampleProducts.map((p, idx) => ({
+        "@type": "ListItem",
+        position: idx + 1,
+        name: p.name,
+        url: `${baseUrl}/product/${p.slug}`,
+      })),
+    },
+  }
+}
+
 export function runTechnicalSeoAudit(product: ProductSeoSnapshot): TechnicalAuditResult {
   const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
-  const expectedCanonical = `${baseUrl}/product/${product.slug}`
+  const expectedCanonical = product.canonicalUrl?.trim() || `${baseUrl}/product/${product.slug}`
   const checks: TechnicalCheckItem[] = []
 
-  // 1. Title metadata
   const titleLen = product.seoTitle.trim().length
   checks.push({
     key: "title_metadata",
@@ -104,33 +141,27 @@ export function runTechnicalSeoAudit(product: ProductSeoSnapshot): TechnicalAudi
     status: titleLen >= 45 && titleLen <= 65 ? "pass" : titleLen > 0 ? "warning" : "fail",
     detail:
       titleLen > 0
-        ? `Custom SEO title configured (${titleLen} chars).`
-        : "Using fallback dynamic title template (missing custom products.meta_title / seo_metadata).",
-    recommendation: titleLen === 0 ? "Generate and approve a tailored 50-60 char SEO title." : undefined,
+        ? `Custom SEO title configured (${titleLen} chars, active source: ${product.seoSource.toUpperCase()}).`
+        : "Using fallback dynamic title template (missing custom SEO title).",
+    recommendation: titleLen === 0 ? "Add or generate a tailored 50-60 char SEO title." : undefined,
   })
 
-  // 2. Meta description
   const metaLen = product.metaDescription.trim().length
   checks.push({
     key: "meta_description",
     label: "Meta Description",
     status: metaLen >= 130 && metaLen <= 165 ? "pass" : metaLen > 0 ? "warning" : "fail",
-    detail:
-      metaLen > 0
-        ? `Custom meta description present (${metaLen} chars).`
-        : "No dedicated meta_description stored in database.",
+    detail: metaLen > 0 ? `Custom meta description present (${metaLen} chars).` : "No dedicated meta description stored.",
     recommendation: metaLen === 0 ? "Add a unique 140-160 character meta description." : undefined,
   })
 
-  // 3. Canonical URL
   checks.push({
     key: "canonical_url",
     label: "Canonical URL",
     status: expectedCanonical.startsWith("https://") && product.slug ? "pass" : "fail",
-    detail: `Canonical resolves cleanly to ${expectedCanonical} via generateMetadata().`,
+    detail: `Canonical resolves cleanly to ${expectedCanonical}.`,
   })
 
-  // 4. H1 & Heading Hierarchy
   const hasH2orH3 = /<h[23][^>]*>/i.test(product.description)
   checks.push({
     key: "heading_hierarchy",
@@ -138,65 +169,57 @@ export function runTechnicalSeoAudit(product: ProductSeoSnapshot): TechnicalAudi
     status: product.name && hasH2orH3 ? "pass" : product.name ? "warning" : "fail",
     detail: product.name
       ? hasH2orH3
-        ? "Product page renders single H1 (product name) and structured H2/H3 section headings."
-        : "Product page renders single H1, but description body lacks H2/H3 subheadings."
+        ? "Product page renders single H1 (product name) and structured H2/H3 sections."
+        : "Product page renders single H1, but description lacks H2/H3 subheadings."
       : "Missing product name for H1.",
-    recommendation: !hasH2orH3 ? "Structure product description using H2/H3 headings." : undefined,
+    recommendation: !hasH2orH3 ? "Structure detailed product description with H2/H3 headings." : undefined,
   })
 
-  // 5. Robots & Indexability
   checks.push({
     key: "robots_indexability",
     label: "Robots & Indexability",
-    status: "pass",
-    detail: "Root layout permits index,follow with max-image-preview:large; product page is publicly crawlable.",
+    status: product.robotsIndex ? "pass" : "warning",
+    detail: product.robotsIndex
+      ? `Robots set to index, ${product.robotsFollow ? "follow" : "nofollow"}.`
+      : "Product explicitly set to NOINDEX — excluded from XML sitemap and search results.",
   })
 
-  // 6. Open Graph & Twitter Metadata
-  const hasOgImage = product.images.length > 0
+  const hasOg = Boolean((product.ogTitle || product.seoTitle) && (product.ogImage || product.images[0]))
   checks.push({
     key: "og_twitter",
     label: "Open Graph & Twitter Cards",
-    status: hasOgImage ? "pass" : "warning",
-    detail: hasOgImage
-      ? `OG & summary_large_image Twitter tags configured with primary product image.`
-      : "OG/Twitter tags fall back to default store image (/google.jpg) because product has no gallery image.",
+    status: hasOg ? "pass" : "warning",
+    detail: hasOg
+      ? "OG & Twitter card titles, descriptions, and images configured."
+      : "OG/Twitter metadata incomplete or missing gallery image.",
   })
 
-  // 7. Image ALT Attributes
   const altCount = product.imageAltTexts.filter((a) => a.altText && a.altText.trim().length > 5).length
   checks.push({
     key: "image_alt",
-    label: "Image ALT Attributes",
-    status:
-      product.images.length === 0
-        ? "fail"
-        : altCount >= product.images.length
-          ? "pass"
-          : altCount > 0
-            ? "warning"
-            : "warning",
+    label: "Image ALT, Title & Desc",
+    status: product.images.length === 0 ? "fail" : altCount >= product.images.length ? "pass" : "warning",
     detail:
       product.images.length === 0
         ? "Product has 0 images."
         : altCount >= product.images.length
-          ? `All ${product.images.length} gallery images have unique approved ALT text.`
-          : `${altCount}/${product.images.length} images have custom SEO ALT text (others use default product name fallback).`,
-    recommendation:
-      altCount < product.images.length ? "Generate unique descriptive ALT text for every gallery image." : undefined,
+          ? `All ${product.images.length} gallery images have descriptive SEO ALT metadata.`
+          : `${altCount}/${product.images.length} images have custom SEO ALT text.`,
+    recommendation: altCount < product.images.length ? "Add unique ALT, Title, and Description for every image." : undefined,
   })
 
-  // 8. Sitemap Inclusion
   checks.push({
     key: "sitemap",
     label: "XML Sitemap Inclusion",
-    status: product.slug ? "pass" : "fail",
-    detail: "Active products with valid slugs are dynamically included in /sitemap.xml.",
+    status: product.slug && product.robotsIndex ? "pass" : "warning",
+    detail: product.robotsIndex
+      ? "Active & indexable product is dynamically included in /sitemap.xml."
+      : "Excluded from /sitemap.xml because robotsIndex is false.",
   })
 
-  // 9. Product & Breadcrumb JSON-LD Validation
   const productJsonLd = buildValidatedProductJsonLd(product)
   const breadcrumbJsonLd = buildValidatedBreadcrumbJsonLd(product)
+  const faqJsonLd = buildValidatedFaqJsonLd(product.faqs)
 
   const jsonLdErrors: string[] = []
   const jsonLdWarnings: string[] = []
@@ -206,29 +229,27 @@ export function runTechnicalSeoAudit(product: ProductSeoSnapshot): TechnicalAudi
   if (product.images.length === 0) jsonLdErrors.push("Missing Product.image URL")
   if (!product.sku) jsonLdWarnings.push("SKU is empty; recommended for merchant structured data.")
   if (product.reviewCount === 0) {
-    jsonLdWarnings.push("No verified DB reviews yet; aggregateRating omitted cleanly per Google guidelines.")
+    jsonLdWarnings.push("No verified DB reviews yet; aggregateRating omitted cleanly.")
   }
 
   checks.push({
     key: "structured_data",
-    label: "Product & Breadcrumb JSON-LD",
+    label: "Product, Breadcrumb & FAQ JSON-LD",
     status: jsonLdErrors.length > 0 ? "fail" : jsonLdWarnings.length > 0 ? "warning" : "pass",
     detail:
       jsonLdErrors.length > 0
         ? `JSON-LD issues: ${jsonLdErrors.join("; ")}`
-        : "Valid Schema.org Product (PKR offer, availability) and BreadcrumbList JSON-LD.",
-    recommendation: jsonLdErrors.length > 0 ? "Resolve missing price, name, or image fields." : undefined,
+        : `Valid Product + BreadcrumbList${faqJsonLd ? " + FAQPage" : ""} JSON-LD.`,
   })
 
-  // 10. Internal Linking
   checks.push({
     key: "internal_links",
     label: "Internal Linking",
     status: product.internalLinks.length >= 2 ? "pass" : "warning",
     detail:
       product.internalLinks.length >= 2
-        ? `${product.internalLinks.length} contextual Office Furniture internal links linked.`
-        : "Limited contextual links beyond breadcrumbs & carousel.",
+        ? `${product.internalLinks.length} contextual catalog/blog links configured.`
+        : "Limited contextual internal links beyond breadcrumbs.",
   })
 
   const passCount = checks.filter((c) => c.status === "pass").length
@@ -244,10 +265,75 @@ export function runTechnicalSeoAudit(product: ProductSeoSnapshot): TechnicalAudi
     checks,
     productJsonLd,
     breadcrumbJsonLd,
+    faqJsonLd,
     jsonLdValidation: {
       valid: jsonLdErrors.length === 0,
       errors: jsonLdErrors,
       warnings: jsonLdWarnings,
     },
+  }
+}
+
+export function runCategoryTechnicalSeoAudit(category: CategorySeoSnapshot): TechnicalAuditResult {
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const canonicalUrl = category.canonicalUrl?.trim() || `${baseUrl}/category/${category.slug}`
+  const collectionJsonLd = buildValidatedCollectionJsonLd(category)
+  const breadcrumbJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Home", item: `${baseUrl}/` },
+      { "@type": "ListItem", position: 2, name: "Shop", item: `${baseUrl}/shop` },
+      { "@type": "ListItem", position: 3, name: category.name, item: canonicalUrl },
+    ],
+  }
+  const faqJsonLd = buildValidatedFaqJsonLd(category.faqs)
+
+  const checks: TechnicalCheckItem[] = [
+    {
+      key: "cat_title",
+      label: "Category SEO Title",
+      status: category.seoTitle.length >= 40 ? "pass" : category.seoTitle ? "warning" : "fail",
+      detail: category.seoTitle ? `Configured (${category.seoTitle.length} chars).` : "Missing category SEO title.",
+    },
+    {
+      key: "cat_meta",
+      label: "Category Meta Description",
+      status: category.metaDescription.length >= 120 ? "pass" : category.metaDescription ? "warning" : "fail",
+      detail: category.metaDescription
+        ? `Configured (${category.metaDescription.length} chars).`
+        : "Missing category meta description.",
+    },
+    {
+      key: "cat_content",
+      label: "Category Editorial Guide",
+      status: stripHtmlToText(category.seoContentHtml).split(/\s+/).filter(Boolean).length >= 250 ? "pass" : "warning",
+      detail: "Evaluates presence of helpful buying guide copy on /category/[slug].",
+    },
+    {
+      key: "cat_schema",
+      label: "CollectionPage & FAQ Schema",
+      status: faqJsonLd ? "pass" : "warning",
+      detail: faqJsonLd
+        ? "CollectionPage + BreadcrumbList + FAQPage JSON-LD ready."
+        : "CollectionPage + BreadcrumbList ready; add FAQs to enable FAQPage rich schema.",
+    },
+  ]
+
+  const passCount = checks.filter((c) => c.status === "pass").length
+  const warnCount = checks.filter((c) => c.status === "warning").length
+
+  return {
+    productId: category.categoryId,
+    productName: category.name,
+    slug: category.slug,
+    productUrl: canonicalUrl,
+    score: Math.round(((passCount + warnCount * 0.5) / checks.length) * 100),
+    checks,
+    productJsonLd: collectionJsonLd,
+    breadcrumbJsonLd,
+    faqJsonLd,
+    collectionJsonLd,
+    jsonLdValidation: { valid: true, errors: [], warnings: [] },
   }
 }

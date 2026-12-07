@@ -1,14 +1,18 @@
 "use client"
 
 import { useState, useEffect } from "react"
+import Link from "next/link"
 import { useParams } from "next/navigation"
 import { ProductCard } from "@/components/product-card"
 import { FiltersSidebar } from "@/components/shop/filters-sidebar"
 import { ProductToolbar } from "@/components/shop/product-toolbar"
 import { FilterTags } from "@/components/shop/filter-tags"
 import { Pagination } from "@/components/shop/pagination"
-import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
+import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { sanitizeSeoHtmlSafe } from "@/lib/seo/html-sanitizer"
+import { buildValidatedCollectionJsonLd, buildValidatedFaqJsonLd } from "@/lib/seo/technical-audit"
+import type { ResolvedCategorySeo } from "@/lib/seo/resolve-active-seo"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -20,6 +24,7 @@ import {
 
 interface Product {
   id: string
+  slug?: string
   name: string
   price: number
   compare_price?: number
@@ -50,7 +55,8 @@ interface Category {
   slug: string
   description: string
   image_url: string
-  product_count: number
+  product_count?: number
+  seo?: ResolvedCategorySeo
 }
 
 export default function CategoryPage() {
@@ -61,6 +67,7 @@ export default function CategoryPage() {
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0)
   const [filters, setFilters] = useState({
     categories: [] as string[],
     priceRange: [0, 500000] as [number, number],
@@ -70,6 +77,7 @@ export default function CategoryPage() {
     rating: 0,
     inStockOnly: false,
     roomTypes: [] as string[],
+    search: "",
   })
 
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid")
@@ -82,6 +90,7 @@ export default function CategoryPage() {
     if (categorySlug) {
       fetchCategoryAndProducts()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [categorySlug])
 
   const fetchCategoryAndProducts = async (showRefreshLoader = false) => {
@@ -92,19 +101,30 @@ export default function CategoryPage() {
     }
 
     try {
-      // Fetch category info
-      const categoryResponse = await fetch("/api/categories")
-      const categoryData = await categoryResponse.json()
+      const [categoryResponse, productsResponse] = await Promise.all([
+        fetch(`/api/categories/${encodeURIComponent(categorySlug)}`),
+        fetch(`/api/products?category=${encodeURIComponent(categorySlug)}`),
+      ])
 
-      if (categoryData.success) {
-        const foundCategory = categoryData.categories.find((cat: Category) => cat.slug === categorySlug)
-        setCategory(foundCategory || null)
+      let resolvedCategory: Category | null = null
+      if (categoryResponse.ok) {
+        const categoryData = await categoryResponse.json()
+        if (categoryData.success && categoryData.category) {
+          resolvedCategory = categoryData.category
+        }
       }
 
-      // Fetch products for this category
-      const productsResponse = await fetch(`/api/products?category=${categorySlug}`)
-      const productsData = await productsResponse.json()
+      if (!resolvedCategory) {
+        const fallbackRes = await fetch("/api/categories")
+        const fallbackData = await fallbackRes.json()
+        if (fallbackData.success && Array.isArray(fallbackData.categories)) {
+          resolvedCategory = fallbackData.categories.find((cat: Category) => cat.slug === categorySlug) || null
+        }
+      }
 
+      setCategory(resolvedCategory)
+
+      const productsData = await productsResponse.json()
       if (productsData.success && productsData.products) {
         setProducts(productsData.products)
       } else {
@@ -124,7 +144,6 @@ export default function CategoryPage() {
     fetchCategoryAndProducts(true)
   }
 
-  // Transform product for component compatibility
   const transformProduct = (product: Product) => {
     const getProductImages = (images: string | string[]) => {
       if (typeof images === "string") {
@@ -142,6 +161,7 @@ export default function CategoryPage() {
 
     return {
       id: product.id,
+      slug: product.slug || String(product.id),
       name: product.name,
       price: product.price,
       originalPrice: product.compare_price,
@@ -162,10 +182,8 @@ export default function CategoryPage() {
     }
   }
 
-  // Filter and sort products (similar to shop page logic)
   const filteredProducts = products
     .filter((product) => {
-      // Apply filters here
       if (filters.priceRange[0] > 0 || filters.priceRange[1] < 500000) {
         if (product.price < filters.priceRange[0] || product.price > filters.priceRange[1]) {
           return false
@@ -194,9 +212,14 @@ export default function CategoryPage() {
 
       return true
     })
+    .sort((a, b) => {
+      if (sortBy === "price-low") return Number(a.price || 0) - Number(b.price || 0)
+      if (sortBy === "price-high") return Number(b.price || 0) - Number(a.price || 0)
+      if (sortBy === "rating") return Number(b.average_rating || 0) - Number(a.average_rating || 0)
+      return 0
+    })
     .map(transformProduct)
 
-  // Pagination
   const totalPages = Math.ceil(filteredProducts.length / itemsPerPage)
   const startIndex = (currentPage - 1) * itemsPerPage
   const paginatedProducts = filteredProducts.slice(startIndex, startIndex + itemsPerPage)
@@ -243,6 +266,7 @@ export default function CategoryPage() {
       roomTypes: [],
       rating: 0,
       inStockOnly: false,
+      search: "",
     })
   }
 
@@ -271,124 +295,290 @@ export default function CategoryPage() {
     )
   }
 
+  const resolvedSeo = category.seo
+  const shortIntro = resolvedSeo?.shortIntro?.trim() || category.description?.trim() || ""
+  const seoContentHtml = resolvedSeo?.seoContentHtml?.trim() || ""
+  const faqs = Array.isArray(resolvedSeo?.faqs) ? resolvedSeo.faqs : []
+  const internalLinks = Array.isArray(resolvedSeo?.internalLinks) ? resolvedSeo.internalLinks : []
+  const relatedSearchTerms = Array.isArray(resolvedSeo?.relatedSearchTerms) ? resolvedSeo.relatedSearchTerms : []
+
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const canonicalUrl = resolvedSeo?.canonicalUrl?.trim() || `${baseUrl}/category/${category.slug}`
+
+  const collectionJsonLd = buildValidatedCollectionJsonLd({
+    categoryId: category.id,
+    name: category.name,
+    slug: category.slug,
+    description: category.description || "",
+    imageUrl: category.image_url || "",
+    parentId: null,
+    isActive: true,
+    categoryUrl: `${baseUrl}/category/${category.slug}`,
+    seoSource: resolvedSeo?.seoSource || "manual",
+    seoTitle: resolvedSeo?.seoTitle || "",
+    metaDescription: resolvedSeo?.metaDescription || "",
+    focusKeyword: resolvedSeo?.focusKeyword || "",
+    secondaryKeywords: resolvedSeo?.secondaryKeywords || [],
+    longTailKeywords: resolvedSeo?.longTailKeywords || [],
+    semanticKeywords: resolvedSeo?.semanticKeywords || [],
+    searchIntent: resolvedSeo?.searchIntent || "",
+    shortIntro,
+    seoContentHtml,
+    faqs,
+    relatedSearchTerms,
+    canonicalUrl,
+    ogTitle: resolvedSeo?.ogTitle || "",
+    ogDescription: resolvedSeo?.ogDescription || "",
+    ogImage: resolvedSeo?.ogImage || "",
+    twitterTitle: resolvedSeo?.twitterTitle || "",
+    twitterDescription: resolvedSeo?.twitterDescription || "",
+    twitterImage: resolvedSeo?.twitterImage || "",
+    robotsIndex: resolvedSeo?.robotsIndex !== false,
+    robotsFollow: resolvedSeo?.robotsFollow !== false,
+    internalLinks,
+    productCount: products.length,
+    sampleProducts: products
+      .filter((p) => Boolean(p.slug))
+      .slice(0, 12)
+      .map((p) => ({
+        id: String(p.id),
+        name: p.name,
+        slug: String(p.slug),
+        price: Number(p.price || 0),
+        material: p.material || null,
+        color: p.color || null,
+      })),
+  })
+
+  const breadcrumbSchema = {
+    "@context": "https://schema.org/",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Home", item: `${baseUrl}/` },
+      { "@type": "ListItem", position: 2, name: "Shop", item: `${baseUrl}/shop` },
+      { "@type": "ListItem", position: 3, name: category.name, item: canonicalUrl },
+    ],
+  }
+
+  const faqSchema = buildValidatedFaqJsonLd(faqs)
+  const combinedSchema = [collectionJsonLd, breadcrumbSchema, ...(faqSchema ? [faqSchema] : [])]
+
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Breadcrumb */}
-      <div className="bg-white border-b border-gray-200">
-        <div className="container mx-auto px-4 py-4">
-          <Breadcrumb>
-            <BreadcrumbList>
-              <BreadcrumbItem>
-                <BreadcrumbLink href="/">Home</BreadcrumbLink>
-              </BreadcrumbItem>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem>
-                <BreadcrumbLink href="/shop">Shop</BreadcrumbLink>
-              </BreadcrumbItem>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem>
-                <BreadcrumbPage>{category.name}</BreadcrumbPage>
-              </BreadcrumbItem>
-            </BreadcrumbList>
-          </Breadcrumb>
-        </div>
-      </div>
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(combinedSchema),
+        }}
+      />
 
-      {/* Category Header */}
-      <div className="bg-white border-b border-gray-200">
-        <div className="container mx-auto px-4 py-8">
-          <div className="flex items-center space-x-6">
-            {category.image_url && (
-              <div className="w-24 h-24 bg-gray-100 rounded-lg overflow-hidden flex-shrink-0">
-                <img
-                  src={category.image_url || "/placeholder.svg"}
-                  alt={category.name}
-                  className="w-full h-full object-cover"
-                />
+      <div className="min-h-screen bg-gray-50">
+        {/* Breadcrumb */}
+        <div className="bg-white border-b border-gray-200">
+          <div className="container mx-auto px-4 py-4">
+            <Breadcrumb>
+              <BreadcrumbList>
+                <BreadcrumbItem>
+                  <BreadcrumbLink href="/">Home</BreadcrumbLink>
+                </BreadcrumbItem>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem>
+                  <BreadcrumbLink href="/shop">Shop</BreadcrumbLink>
+                </BreadcrumbItem>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem>
+                  <BreadcrumbPage>{category.name}</BreadcrumbPage>
+                </BreadcrumbItem>
+              </BreadcrumbList>
+            </Breadcrumb>
+          </div>
+        </div>
+
+        {/* Category Header */}
+        <div className="bg-white border-b border-gray-200">
+          <div className="container mx-auto px-4 py-8">
+            <div className="flex items-start space-x-6">
+              {category.image_url && (
+                <div className="w-24 h-24 bg-gray-100 rounded-lg overflow-hidden flex-shrink-0">
+                  <img
+                    src={category.image_url || "/placeholder.svg"}
+                    alt={category.name}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+              <div className="max-w-3xl">
+                <h1 className="text-3xl font-bold text-gray-900 font-montserrat mb-2">{category.name}</h1>
+                {shortIntro && <p className="text-gray-600 font-poppins leading-relaxed mb-2">{shortIntro}</p>}
+                <p className="text-sm text-gray-500 font-poppins">{products.length} products</p>
               </div>
-            )}
-            <div>
-              <h1 className="text-3xl font-bold text-gray-900 font-montserrat mb-2">{category.name}</h1>
-              {category.description && <p className="text-gray-600 font-poppins mb-2">{category.description}</p>}
-              <p className="text-sm text-gray-500 font-poppins">{products.length} products</p>
             </div>
           </div>
         </div>
-      </div>
 
-      <div className="flex">
-        {/* Filters Sidebar */}
-        {sidebarVisible && (
-          <div className="hidden lg:block">
-            <FiltersSidebar filters={filters} onFiltersChange={handleFiltersChange} />
-          </div>
-        )}
-
-        {/* Main Content */}
-        <div className="flex-1">
-          {/* Filter Tags */}
-          <FilterTags filters={filters} onRemoveFilter={handleRemoveFilter} onClearAll={handleClearAllFilters} />
-
-          {/* Product Toolbar */}
-          <div className="flex">
-            <div className="hidden lg:flex items-center bg-white border-b border-gray-200">
-              <button
-                onClick={() => setSidebarVisible(!sidebarVisible)}
-                className="p-4 hover:bg-gray-50 transition-colors border-r border-gray-200"
-                title={sidebarVisible ? "Hide Filters" : "Show Filters"}
-              >
-                {sidebarVisible ? (
-                  <ChevronLeft className="w-5 h-5 text-gray-600" />
-                ) : (
-                  <ChevronRight className="w-5 h-5 text-gray-600" />
-                )}
-              </button>
-            </div>
-
-            <div className="flex-1">
-              <ProductToolbar
-                viewMode={viewMode}
-                onViewModeChange={setViewMode}
-                sortBy={sortBy}
-                onSortChange={setSortBy}
-                itemsPerPage={itemsPerPage}
-                onItemsPerPageChange={setItemsPerPage}
-                totalResults={filteredProducts.length}
-                currentPage={currentPage}
+        <div className="flex">
+          {/* Filters Sidebar */}
+          {sidebarVisible && (
+            <div className="hidden lg:block">
+              <FiltersSidebar
+                filters={filters}
+                onFiltersChange={(newFilters) => handleFiltersChange({ ...newFilters, search: filters.search })}
               />
             </div>
+          )}
 
-            <div className="flex items-center bg-white border-b border-gray-200">
-              <Button onClick={handleRefresh} variant="ghost" size="sm" disabled={refreshing} className="m-2">
-                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
-              </Button>
-            </div>
-          </div>
+          {/* Main Content */}
+          <div className="flex-1 min-w-0">
+            {/* Filter Tags */}
+            <FilterTags filters={filters} onRemoveFilter={handleRemoveFilter} onClearAll={handleClearAllFilters} />
 
-          {/* Products Grid */}
-          <div className="p-6">
-            {paginatedProducts.length === 0 ? (
-              <div className="text-center py-12">
-                <p className="text-gray-500 text-lg mb-4">No products found in this category.</p>
-                <Button onClick={handleClearAllFilters} variant="outline">
-                  Clear Filters
+            {/* Product Toolbar */}
+            <div className="flex">
+              <div className="hidden lg:flex items-center bg-white border-b border-gray-200">
+                <button
+                  onClick={() => setSidebarVisible(!sidebarVisible)}
+                  className="p-4 hover:bg-gray-50 transition-colors border-r border-gray-200"
+                  title={sidebarVisible ? "Hide Filters" : "Show Filters"}
+                >
+                  {sidebarVisible ? (
+                    <ChevronLeft className="w-5 h-5 text-gray-600" />
+                  ) : (
+                    <ChevronRight className="w-5 h-5 text-gray-600" />
+                  )}
+                </button>
+              </div>
+
+              <div className="flex-1">
+                <ProductToolbar
+                  viewMode={viewMode}
+                  onViewModeChange={setViewMode}
+                  sortBy={sortBy}
+                  onSortChange={setSortBy}
+                  itemsPerPage={itemsPerPage}
+                  onItemsPerPageChange={setItemsPerPage}
+                  totalResults={filteredProducts.length}
+                  currentPage={currentPage}
+                />
+              </div>
+
+              <div className="flex items-center bg-white border-b border-gray-200">
+                <Button onClick={handleRefresh} variant="ghost" size="sm" disabled={refreshing} className="m-2">
+                  <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
                 </Button>
               </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                  {paginatedProducts.map((product) => (
-                    <ProductCard key={product.id} product={product} onQuickView={() => {}} />
-                  ))}
-                </div>
+            </div>
 
-                {/* Pagination */}
-                <Pagination currentPage={currentPage} totalPages={totalPages} onPageChange={setCurrentPage} />
-              </>
-            )}
+            {/* Products Grid */}
+            <div className="p-6 space-y-12">
+              {paginatedProducts.length === 0 ? (
+                <div className="text-center py-12">
+                  <p className="text-gray-500 text-lg mb-4">No products found in this category.</p>
+                  <Button onClick={handleClearAllFilters} variant="outline">
+                    Clear Filters
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+                    {paginatedProducts.map((product) => (
+                      <ProductCard key={product.id} product={product} onQuickView={() => {}} />
+                    ))}
+                  </div>
+
+                  {/* Pagination */}
+                  <Pagination
+                    currentPage={currentPage}
+                    totalPages={totalPages}
+                    onPageChange={setCurrentPage}
+                    itemsPerPage={itemsPerPage}
+                    onItemsPerPageChange={setItemsPerPage}
+                  />
+                </>
+              )}
+
+              {/* Category Buying Guide, FAQs & Related Links */}
+              {(seoContentHtml || faqs.length > 0 || internalLinks.length > 0 || relatedSearchTerms.length > 0) && (
+                <section className="bg-white rounded-xl border border-gray-200 p-6 md:p-8 space-y-8">
+                  {seoContentHtml && (
+                    <div
+                      className="prose max-w-none text-gray-700 leading-relaxed space-y-3 [&_h2]:text-xl [&_h2]:font-bold [&_h2]:text-gray-900 [&_h2]:mt-5 [&_h3]:text-lg [&_h3]:font-semibold [&_h3]:text-gray-900 [&_h3]:mt-4 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
+                      dangerouslySetInnerHTML={{ __html: sanitizeSeoHtmlSafe(seoContentHtml) }}
+                    />
+                  )}
+
+                  {faqs.length > 0 && (
+                    <div className="pt-6 border-t border-gray-200">
+                      <h2 className="text-xl font-bold text-gray-900 mb-4 font-montserrat">
+                        Frequently Asked Questions
+                      </h2>
+                      <div className="divide-y divide-gray-200 border border-gray-200 rounded-lg">
+                        {faqs.map((faq, idx) => {
+                          const isOpen = openFaqIndex === idx
+                          return (
+                            <div key={idx} className="bg-white first:rounded-t-lg last:rounded-b-lg">
+                              <button
+                                type="button"
+                                onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                                className="w-full flex items-center justify-between gap-4 px-5 py-4 text-left font-medium text-gray-900 hover:bg-gray-50 transition-colors"
+                              >
+                                <span>{faq.question}</span>
+                                <ChevronDown
+                                  className={`w-4 h-4 text-gray-500 flex-shrink-0 transition-transform ${
+                                    isOpen ? "rotate-180" : ""
+                                  }`}
+                                />
+                              </button>
+                              {isOpen && (
+                                <div className="px-5 pb-4 text-sm text-gray-600 leading-relaxed">{faq.answer}</div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {(internalLinks.length > 0 || relatedSearchTerms.length > 0) && (
+                    <div className="pt-6 border-t border-gray-200 grid grid-cols-1 md:grid-cols-2 gap-6">
+                      {internalLinks.length > 0 && (
+                        <div>
+                          <h3 className="text-sm font-semibold text-gray-900 mb-2">Explore Related Collections</h3>
+                          <ul className="space-y-1.5 text-sm">
+                            {internalLinks.map((lnk, idx) => (
+                              <li key={`${lnk.targetUrl}-${idx}`}>
+                                <Link href={lnk.targetUrl} className="text-[#C53D39] hover:underline font-medium">
+                                  {lnk.anchorText || lnk.targetTitle}
+                                </Link>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {relatedSearchTerms.length > 0 && (
+                        <div>
+                          <h3 className="text-sm font-semibold text-gray-900 mb-2">Related Searches</h3>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-gray-600">
+                            {relatedSearchTerms.map((term, idx) => (
+                              <Link
+                                key={`${term}-${idx}`}
+                                href={`/shop?search=${encodeURIComponent(term)}`}
+                                className="hover:text-[#C53D39] hover:underline"
+                              >
+                                {term}
+                              </Link>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </>
   )
 }

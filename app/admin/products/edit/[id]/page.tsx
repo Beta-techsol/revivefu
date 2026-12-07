@@ -14,6 +14,11 @@ import { apiClient } from "@/lib/api-client"
 import Link from "next/link"
 import Image from "next/image"
 import { useParams, useRouter } from "next/navigation"
+import ProductSeoFieldsCard, {
+  createEmptyProductSeoFormState,
+  type ProductSeoFormState,
+  type StoredAiSeoSummary,
+} from "@/components/admin/products/product-seo-fields-card"
 
 interface Category {
   id: string
@@ -102,6 +107,8 @@ export default function EditProductPage() {
     meta_description: "",
   })
 
+  const [seoState, setSeoState] = useState<ProductSeoFormState>(() => createEmptyProductSeoFormState())
+  const [aiSeo, setAiSeo] = useState<StoredAiSeoSummary | null>(null)
   const [tagInput, setTagInput] = useState("")
 
   useEffect(() => {
@@ -168,7 +175,7 @@ export default function EditProductPage() {
     try {
       const response = await apiClient.getProduct(productId)
       if (response.data) {
-        const product = response.data.product
+        const product = (response.data as any).product
         setProductData({
           name: product.name || "",
           description: product.description || "",
@@ -196,6 +203,31 @@ export default function EditProductPage() {
           meta_title: product.meta_title || "",
           meta_description: product.meta_description || "",
         })
+        setSeoState({
+          slug: product.slug || "",
+          seo_source: product.seo_source === "ai" ? "ai" : "manual",
+          meta_title: product.meta_title || "",
+          meta_description: product.meta_description || "",
+          focus_keyword: product.focus_keyword || "",
+          secondary_keywords: Array.isArray(product.secondary_keywords) ? product.secondary_keywords : [],
+          long_tail_keywords: Array.isArray(product.long_tail_keywords) ? product.long_tail_keywords : [],
+          semantic_keywords: Array.isArray(product.semantic_keywords) ? product.semantic_keywords : [],
+          search_intent: product.search_intent || "Commercial Investigation",
+          canonical_url: product.canonical_url || "",
+          og_title: product.og_title || "",
+          og_description: product.og_description || "",
+          og_image: product.og_image || "",
+          twitter_title: product.twitter_title || "",
+          twitter_description: product.twitter_description || "",
+          twitter_image: product.twitter_image || "",
+          robots_index: product.robots_index !== false,
+          robots_follow: product.robots_follow !== false,
+          image_alt_texts: Array.isArray(product.image_alt_texts) ? product.image_alt_texts : [],
+          faqs: Array.isArray(product.faqs) ? product.faqs : [],
+          related_search_terms: Array.isArray(product.related_search_terms) ? product.related_search_terms : [],
+          internal_links: Array.isArray(product.internal_links) ? product.internal_links : [],
+        })
+        setAiSeo(product.ai_seo || null)
         setImages(product.images || [])
         if (product.variants && product.variants.length > 0) {
           setVariants(
@@ -277,7 +309,7 @@ export default function EditProductPage() {
     }))
   }
 
-  const handleSave = async () => {
+  const handleSave = async (overrideStatus?: "draft" | "active" | "archived") => {
     if (!productData.name || !productData.price || !productData.sku) {
       toast({
         title: "Validation Error",
@@ -291,6 +323,29 @@ export default function EditProductPage() {
     try {
       const response = await apiClient.updateProduct(productId, {
         ...productData,
+        status: overrideStatus || productData.status,
+        slug: seoState.slug.trim() || undefined,
+        seo_source: seoState.seo_source,
+        meta_title: seoState.meta_title,
+        meta_description: seoState.meta_description,
+        focus_keyword: seoState.focus_keyword,
+        secondary_keywords: seoState.secondary_keywords,
+        long_tail_keywords: seoState.long_tail_keywords,
+        semantic_keywords: seoState.semantic_keywords,
+        search_intent: seoState.search_intent,
+        canonical_url: seoState.canonical_url,
+        og_title: seoState.og_title,
+        og_description: seoState.og_description,
+        og_image: seoState.og_image,
+        twitter_title: seoState.twitter_title,
+        twitter_description: seoState.twitter_description,
+        twitter_image: seoState.twitter_image,
+        robots_index: seoState.robots_index,
+        robots_follow: seoState.robots_follow,
+        image_alt_texts: seoState.image_alt_texts,
+        faqs: seoState.faqs,
+        related_search_terms: seoState.related_search_terms,
+        internal_links: seoState.internal_links,
         price: Number.parseFloat(productData.price),
         compare_price: productData.compare_price ? Number.parseFloat(productData.compare_price) : null,
         cost: productData.cost ? Number.parseFloat(productData.cost) : null,
@@ -359,11 +414,18 @@ export default function EditProductPage() {
             </div>
           </div>
           <div className="flex items-center space-x-4">
-            <Button variant="outline" className="bg-white hover:bg-gray-50">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => handleSave("draft")}
+              disabled={isLoading}
+              className="bg-white hover:bg-gray-50"
+            >
               Save as Draft
             </Button>
             <Button
-              onClick={handleSave}
+              type="button"
+              onClick={() => handleSave()}
               disabled={isLoading}
               className="bg-gradient-to-r from-[#C53D39] to-[#F1BA69] hover:from-[#B12E2A] hover:to-[#E0A85A] text-white"
             >
@@ -688,6 +750,36 @@ export default function EditProductPage() {
                 ))}
               </CardContent>
             </Card>
+
+            {/* Full SEO Control Panel */}
+            <ProductSeoFieldsCard
+              value={seoState}
+              onChange={setSeoState}
+              productName={productData.name}
+              productPrice={productData.price}
+              shortDescription={productData.short_description}
+              description={productData.description}
+              sku={productData.sku}
+              material={productData.material}
+              color={productData.color}
+              brand={productData.brand}
+              categoryName={categories.find((c) => c.id === productData.category_id)?.name}
+              categorySlug={categories.find((c) => c.id === productData.category_id)?.slug}
+              images={images}
+              aiSeo={aiSeo}
+              isEditMode={true}
+              onCopyAiDescriptions={(shortDesc, fullHtml) => {
+                setProductData((prev) => ({
+                  ...prev,
+                  short_description: shortDesc || prev.short_description,
+                  description: fullHtml || prev.description,
+                }))
+                toast({
+                  title: "AI SEO Copied",
+                  description: "Copied stored AI SEO & descriptions into manual form fields. Click Update Product to save.",
+                })
+              }}
+            />
           </div>
 
           {/* Sidebar */}
@@ -920,39 +1012,6 @@ export default function EditProductPage() {
               </CardContent>
             </Card>
 
-            {/* SEO */}
-            <Card className="bg-white shadow-sm">
-              <CardHeader>
-                <CardTitle className="font-montserrat">SEO Settings</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div>
-                  <Label htmlFor="meta-title" className="font-poppins">
-                    Meta Title
-                  </Label>
-                  <Input
-                    id="meta-title"
-                    value={productData.meta_title}
-                    onChange={(e) => handleInputChange("meta_title", e.target.value)}
-                    placeholder="SEO title"
-                    className="font-poppins"
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="meta-description" className="font-poppins">
-                    Meta Description
-                  </Label>
-                  <Textarea
-                    id="meta-description"
-                    value={productData.meta_description}
-                    onChange={(e) => handleInputChange("meta_description", e.target.value)}
-                    placeholder="SEO description"
-                    rows={3}
-                    className="font-poppins"
-                  />
-                </div>
-              </CardContent>
-            </Card>
           </div>
         </div>
       </div>

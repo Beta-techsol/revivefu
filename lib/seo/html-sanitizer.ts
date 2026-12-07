@@ -43,3 +43,14 @@ export function sanitizeSeoHtmlSafe(input: string | null | undefined): string {
 
   return html.trim()
 }
+
+export function stripHtmlToText(input: string | null | undefined): string {
+  if (!input || typeof input !== "string") return ""
+  return input
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+

@@ -13,6 +13,7 @@ const noStoreHeaders = {
 
 const approveSchema = z.object({
   runId: z.string().min(1),
+  activationMode: z.enum(["activate_ai", "save_ai_only"]).optional(),
   edits: z
     .object({
       seoTitle: z.string().optional(),
@@ -20,14 +21,25 @@ const approveSchema = z.object({
       focusKeyword: z.string().optional(),
       secondaryKeywords: z.array(z.string()).optional(),
       longTailKeywords: z.array(z.string()).optional(),
+      semanticKeywords: z.array(z.string()).optional(),
+      searchIntent: z.string().optional(),
       shortDescription: z.string().optional(),
       descriptionHtml: z.string().optional(),
       applyDescription: z.boolean().optional(),
+      ogTitle: z.string().optional(),
+      ogDescription: z.string().optional(),
+      twitterTitle: z.string().optional(),
+      twitterDescription: z.string().optional(),
+      robotsIndex: z.boolean().optional(),
+      robotsFollow: z.boolean().optional(),
+      relatedSearchTerms: z.array(z.string()).optional(),
       imageAltTexts: z
         .array(
           z.object({
             imageUrl: z.string(),
             altText: z.string(),
+            title: z.string().optional(),
+            description: z.string().optional(),
           }),
         )
         .optional(),
@@ -64,13 +76,16 @@ export async function POST(request: NextRequest) {
       runId: parsed.data.runId,
       adminId: auth.admin.id,
       adminEmail: auth.admin.email,
+      activationMode: parsed.data.activationMode,
       edits: parsed.data.edits,
     })
 
     return NextResponse.json(
       {
         success: true,
-        message: "Approved and saved SEO improvements to product database.",
+        message: result.activated
+          ? "Approved and activated AI SEO on storefront (manual product SEO preserved)."
+          : "Approved and saved AI SEO draft (manual product SEO remains active).",
         ...result,
       },
       { headers: noStoreHeaders },

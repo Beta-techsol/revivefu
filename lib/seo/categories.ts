@@ -1,6 +1,15 @@
 import { sql } from "@/lib/db"
-import { getSeoSettings, hasDatabaseUrl, safeJsonParse } from "./db"
-import type { ProductSeoSnapshot, SeoSettings } from "./types"
+import { getInMemorySeoStore, getSeoSettings, hasDatabaseUrl, safeJsonParse } from "./db"
+import {
+  normalizeSeoSource,
+  parseFaqs,
+  parseImageAltTexts,
+  parseInternalLinks,
+  parseStringArray,
+  resolveActiveCategorySeo,
+  resolveActiveProductSeo,
+} from "./resolve-active-seo"
+import type { CategorySeoSnapshot, ProductSeoSnapshot, SeoSettings } from "./types"
 
 export interface CategoryNode {
   id: string
@@ -49,7 +58,6 @@ function isTargetRootCategory(cat: CategoryNode, settings: SeoSettings): boolean
   })
   if (targetMatch) return true
 
-  // Dynamic fallback detection for "Office" / "Office Furniture" without hardcoding IDs
   return nameLower === "office" || nameLower === "office furniture" || /\boffice\b/i.test(nameLower)
 }
 
@@ -88,10 +96,6 @@ export async function fetchAllCategories(): Promise<CategoryNode[]> {
   }))
 }
 
-/**
- * Recursively resolves target parent categories (default: Office Furniture)
- * and all non-excluded descendant subcategories from the live category tree.
- */
 export async function resolveTargetCategories(customSettings?: SeoSettings): Promise<OfficeCategoryResolution> {
   const settings = customSettings || (await getSeoSettings())
   const allCategories = await fetchAllCategories()
@@ -103,7 +107,6 @@ export async function resolveTargetCategories(customSettings?: SeoSettings): Pro
   const excludedSet = new Set(excludedCategoryIds)
   const rootCategories = allCategories.filter((c) => c.isActive && isTargetRootCategory(c, settings))
 
-  // Recursive BFS/DFS traversal over parent_id relationships
   const includedMap = new Map<string, CategoryNode>()
   const queue: CategoryNode[] = [...rootCategories]
 
@@ -171,8 +174,27 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
         p.brand,
         p.images,
         p.tags,
+        p.seo_source,
         p.meta_title,
         p.meta_description,
+        p.focus_keyword,
+        p.secondary_keywords,
+        p.long_tail_keywords,
+        p.semantic_keywords,
+        p.search_intent,
+        p.canonical_url,
+        p.og_title,
+        p.og_description,
+        p.og_image,
+        p.twitter_title,
+        p.twitter_description,
+        p.twitter_image,
+        p.robots_index,
+        p.robots_follow,
+        p.image_alt_texts,
+        p.faqs,
+        p.related_search_terms,
+        p.internal_links,
         p.average_rating::numeric as average_rating,
         p.review_count,
         p.created_at,
@@ -194,10 +216,22 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
         sm.focus_keyword as sm_focus_keyword,
         sm.secondary_keywords as sm_secondary_keywords,
         sm.long_tail_keywords as sm_long_tail_keywords,
+        sm.semantic_keywords as sm_semantic_keywords,
+        sm.search_intent as sm_search_intent,
+        sm.canonical_url as sm_canonical_url,
+        sm.og_title as sm_og_title,
+        sm.og_description as sm_og_description,
+        sm.og_image as sm_og_image,
+        sm.twitter_title as sm_twitter_title,
+        sm.twitter_description as sm_twitter_description,
+        sm.twitter_image as sm_twitter_image,
+        sm.robots_index as sm_robots_index,
+        sm.robots_follow as sm_robots_follow,
         sm.short_description as sm_short_description,
         sm.optimized_description as sm_optimized_description,
         sm.image_alt_texts as sm_image_alt_texts,
-        sm.faqs as sm_faqs
+        sm.faqs as sm_faqs,
+        sm.related_search_terms as sm_related_search_terms
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN room_type rt ON p.room_type_id = rt.id
@@ -210,6 +244,7 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
   }
 
   const snapshots: ProductSeoSnapshot[] = []
+  const store = !hasDatabaseUrl ? getInMemorySeoStore() : null
 
   for (const row of rawProducts || []) {
     const rowCategories: Array<{ id: string; name: string; slug: string }> = Array.isArray(row.categories)
@@ -227,7 +262,6 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
     const inIncludedCategory = rowCategories.some((c) => includedIdSet.has(c.id))
     const hasExcludedCategory = rowCategories.some((c) => excludedIdSet.has(c.id))
 
-    // Enforce target inclusion and non-target exclusion (Home, Gaming, Study, Bedroom, Living Room, etc.)
     if (!inIncludedCategory || hasExcludedCategory) {
       continue
     }
@@ -235,6 +269,40 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
     const primaryOfficeCat = rowCategories.find((c) => includedIdSet.has(c.id)) || rowCategories[0] || null
     const images = safeJsonParse<string[]>(row.images, []).filter((u) => typeof u === "string" && u.trim().length > 0)
     const tags = safeJsonParse<string[]>(row.tags, []).map(String)
+
+    const aiMetaRow = hasDatabaseUrl
+      ? row.sm_seo_title || row.sm_meta_description || row.sm_optimized_description
+        ? {
+            seo_title: row.sm_seo_title,
+            meta_description: row.sm_meta_description,
+            focus_keyword: row.sm_focus_keyword,
+            secondary_keywords: row.sm_secondary_keywords,
+            long_tail_keywords: row.sm_long_tail_keywords,
+            semantic_keywords: row.sm_semantic_keywords,
+            search_intent: row.sm_search_intent,
+            canonical_url: row.sm_canonical_url,
+            og_title: row.sm_og_title,
+            og_description: row.sm_og_description,
+            og_image: row.sm_og_image,
+            twitter_title: row.sm_twitter_title,
+            twitter_description: row.sm_twitter_description,
+            twitter_image: row.sm_twitter_image,
+            robots_index: row.sm_robots_index,
+            robots_follow: row.sm_robots_follow,
+            short_description: row.sm_short_description,
+            optimized_description: row.sm_optimized_description,
+            image_alt_texts: row.sm_image_alt_texts,
+            faqs: row.sm_faqs,
+            related_search_terms: row.sm_related_search_terms,
+          }
+        : null
+      : store?.metadata?.[String(row.id)] || null
+
+    const approvedLinks = !hasDatabaseUrl
+      ? (store?.internalLinks?.[String(row.id)] || []).filter((l) => l.isApproved)
+      : []
+
+    const activeSeo = resolveActiveProductSeo(row, aiMetaRow, approvedLinks)
 
     snapshots.push({
       productId: String(row.id),
@@ -259,16 +327,29 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
       averageRating: Number.parseFloat(String(row.average_rating || 0)) || 0,
       reviewCount: Number.parseInt(String(row.review_count || 0), 10) || 0,
       productUrl: `${baseUrl}/product/${row.slug}`,
-      seoTitle: String(row.sm_seo_title || row.meta_title || ""),
-      metaDescription: String(row.sm_meta_description || row.meta_description || ""),
-      focusKeyword: String(row.sm_focus_keyword || ""),
-      secondaryKeywords: safeJsonParse<string[]>(row.sm_secondary_keywords, []),
-      longTailKeywords: safeJsonParse<string[]>(row.sm_long_tail_keywords, []),
-      shortDescription: String(row.sm_short_description || row.short_description || ""),
-      description: String(row.sm_optimized_description || row.description || ""),
-      imageAltTexts: safeJsonParse(row.sm_image_alt_texts, []),
-      faqs: safeJsonParse(row.sm_faqs, []),
-      internalLinks: [],
+      seoSource: normalizeSeoSource(row.seo_source),
+      seoTitle: activeSeo.seoTitle,
+      metaDescription: activeSeo.metaDescription,
+      focusKeyword: activeSeo.focusKeyword,
+      secondaryKeywords: activeSeo.secondaryKeywords,
+      longTailKeywords: activeSeo.longTailKeywords,
+      semanticKeywords: activeSeo.semanticKeywords,
+      searchIntent: activeSeo.searchIntent,
+      canonicalUrl: activeSeo.canonicalUrl || `${baseUrl}/product/${row.slug}`,
+      ogTitle: activeSeo.ogTitle,
+      ogDescription: activeSeo.ogDescription,
+      ogImage: activeSeo.ogImage || images[0] || "",
+      twitterTitle: activeSeo.twitterTitle,
+      twitterDescription: activeSeo.twitterDescription,
+      twitterImage: activeSeo.twitterImage || images[0] || "",
+      robotsIndex: activeSeo.robotsIndex,
+      robotsFollow: activeSeo.robotsFollow,
+      shortDescription: activeSeo.shortDescription,
+      description: activeSeo.description,
+      imageAltTexts: activeSeo.imageAltTexts,
+      faqs: activeSeo.faqs,
+      relatedSearchTerms: activeSeo.relatedSearchTerms,
+      internalLinks: activeSeo.internalLinks,
     })
   }
 
@@ -289,4 +370,113 @@ export async function isProductEligibleForTargetCategories(
     }
   }
   return { eligible: true, product: found }
+}
+
+export async function fetchCategorySeoSnapshots(): Promise<CategorySeoSnapshot[]> {
+  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const categories = hasDatabaseUrl
+    ? await sql`
+        SELECT c.*, c.id::text as id, c.parent_id::text as parent_id
+        FROM categories c
+        WHERE c.is_active = true
+        ORDER BY c.sort_order ASC, c.name ASC
+      `
+    : await sql`SELECT * FROM categories WHERE is_active = true`
+
+  const aiMap = new Map<string, any>()
+  if (hasDatabaseUrl) {
+    try {
+      const aiRows = await sql`SELECT * FROM category_seo_metadata`
+      for (const r of aiRows || []) {
+        aiMap.set(String(r.category_id), r)
+      }
+    } catch {}
+  } else {
+    const store = getInMemorySeoStore()
+    for (const [cid, val] of Object.entries(store.categoryMetadata || {})) {
+      aiMap.set(String(cid), val)
+    }
+  }
+
+  const snapshots: CategorySeoSnapshot[] = []
+  for (const c of categories || []) {
+    const catId = String(c.id)
+    let sampleRows: any[] = []
+    let countVal = 0
+
+    if (hasDatabaseUrl) {
+      const prods = await sql`
+        SELECT DISTINCT p.id::text as id, p.name, p.slug, p.price::numeric as price, p.material, p.color
+        FROM products p
+        LEFT JOIN product_categories pc ON pc.product_id = p.id
+        WHERE p.status = 'active' AND (p.category_id::text = ${catId} OR pc.category_id::text = ${catId})
+        ORDER BY p.name ASC
+        LIMIT 8
+      `
+      sampleRows = prods || []
+      const cnt = await sql`
+        SELECT COUNT(DISTINCT p.id)::int as total
+        FROM products p
+        LEFT JOIN product_categories pc ON pc.product_id = p.id
+        WHERE p.status = 'active' AND (p.category_id::text = ${catId} OR pc.category_id::text = ${catId})
+      `
+      countVal = Number(cnt?.[0]?.total || sampleRows.length)
+    } else {
+      const allProds = await sql`SELECT * FROM products WHERE status = 'active'`
+      const matching = (allProds || []).filter(
+        (p: any) =>
+          String(p.category_id || "") === catId ||
+          (Array.isArray(p.categories) && p.categories.some((pc: any) => String(pc.id) === catId)),
+      )
+      countVal = matching.length
+      sampleRows = matching.slice(0, 8)
+    }
+
+    const aiRow = aiMap.get(catId) || null
+    const resolved = resolveActiveCategorySeo(c, aiRow)
+
+    snapshots.push({
+      categoryId: catId,
+      slug: String(c.slug || ""),
+      name: String(c.name || ""),
+      description: String(c.description || ""),
+      imageUrl: String(c.image_url || ""),
+      parentId: c.parent_id ? String(c.parent_id) : null,
+      isActive: c.is_active !== false,
+      productCount: countVal,
+      sampleProducts: sampleRows.map((p: any) => ({
+        id: String(p.id),
+        name: String(p.name || ""),
+        slug: String(p.slug || ""),
+        price: Number.parseFloat(String(p.price || 0)) || 0,
+        material: p.material || null,
+        color: p.color || null,
+      })),
+      categoryUrl: `${baseUrl}/category/${c.slug}`,
+      seoSource: resolved.seoSource,
+      seoTitle: resolved.seoTitle,
+      metaDescription: resolved.metaDescription,
+      focusKeyword: resolved.focusKeyword,
+      secondaryKeywords: resolved.secondaryKeywords,
+      longTailKeywords: resolved.longTailKeywords,
+      semanticKeywords: resolved.semanticKeywords,
+      searchIntent: resolved.searchIntent,
+      shortIntro: resolved.shortIntro,
+      seoContentHtml: resolved.seoContentHtml,
+      faqs: resolved.faqs,
+      relatedSearchTerms: resolved.relatedSearchTerms,
+      canonicalUrl: resolved.canonicalUrl || `${baseUrl}/category/${c.slug}`,
+      ogTitle: resolved.ogTitle,
+      ogDescription: resolved.ogDescription,
+      ogImage: resolved.ogImage || String(c.image_url || ""),
+      twitterTitle: resolved.twitterTitle,
+      twitterDescription: resolved.twitterDescription,
+      twitterImage: resolved.twitterImage || String(c.image_url || ""),
+      robotsIndex: resolved.robotsIndex,
+      robotsFollow: resolved.robotsFollow,
+      internalLinks: resolved.internalLinks,
+    })
+  }
+
+  return snapshots
 }

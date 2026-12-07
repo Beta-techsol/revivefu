@@ -1,6 +1,8 @@
 import type React from "react"
 import type { Metadata } from "next"
 import { sql } from "@/lib/db"
+import { ensureSeoSchema, getInMemorySeoStore, hasDatabaseUrl } from "@/lib/seo/db"
+import { resolveActiveProductSeo } from "@/lib/seo/resolve-active-seo"
 import { generateProductMetadata } from "@/lib/metadata-utils"
 
 export const revalidate = 300
@@ -8,6 +10,8 @@ export const revalidate = 300
 // Fetch product data directly from DB for metadata (cached with ISR)
 async function getProduct(slug: string) {
   try {
+    await ensureSeoSchema()
+
     const result = await sql`
       SELECT
         p.id,
@@ -15,8 +19,27 @@ async function getProduct(slug: string) {
         p.name,
         p.description,
         p.short_description,
+        p.seo_source,
         p.meta_title,
         p.meta_description,
+        p.focus_keyword,
+        p.secondary_keywords,
+        p.long_tail_keywords,
+        p.semantic_keywords,
+        p.search_intent,
+        p.canonical_url,
+        p.og_title,
+        p.og_description,
+        p.og_image,
+        p.twitter_title,
+        p.twitter_description,
+        p.twitter_image,
+        p.robots_index,
+        p.robots_follow,
+        p.image_alt_texts,
+        p.faqs,
+        p.related_search_terms,
+        p.internal_links,
         p.price::numeric as price,
         p.images,
         COALESCE(
@@ -38,10 +61,10 @@ async function getProduct(slug: string) {
     const product = result && result.length > 0 ? result[0] : null
     if (!product) return null
 
-    if (process.env.DATABASE_URL) {
+    if (hasDatabaseUrl) {
       try {
         const seoRows = await sql`
-          SELECT seo_title, meta_description, focus_keyword, secondary_keywords, canonical_url
+          SELECT *
           FROM seo_metadata
           WHERE product_id = ${product.id}
           LIMIT 1
@@ -50,8 +73,11 @@ async function getProduct(slug: string) {
           product.seo_meta = seoRows[0]
         }
       } catch {
-        // seo_metadata table may not exist yet before first SEO setup
+        // Non-fatal fallback
       }
+    } else {
+      const store = getInMemorySeoStore()
+      product.seo_meta = store.metadata[String(product.id)] || null
     }
 
     return product
@@ -108,26 +134,50 @@ export async function generateMetadata({ params }: { params: { slug: string } })
     return {
       title: "Product Not Found | Revive Furniture Pakistan",
       description: "The product you are looking for does not exist.",
+      robots: { index: false, follow: false },
     }
   }
 
-  const seoMeta = product.seo_meta || {}
-  const secondaryKws = Array.isArray(seoMeta.secondary_keywords) ? seoMeta.secondary_keywords : []
-  const combinedKws = [seoMeta.focus_keyword, ...secondaryKws].filter(
-    (k): k is string => typeof k === "string" && k.trim().length > 0,
+  const resolved = resolveActiveProductSeo(product, product.seo_meta || null, [])
+  const combinedKws = Array.from(
+    new Set(
+      [
+        resolved.focusKeyword,
+        ...resolved.secondaryKeywords,
+        ...resolved.longTailKeywords,
+        ...resolved.semanticKeywords,
+      ]
+        .map((k) => (typeof k === "string" ? k.trim() : ""))
+        .filter(Boolean),
+    ),
   )
+
+  const primaryImage = getFirstImage(product.images)
+  const primaryAlt =
+    resolved.imageAltTexts.find((a) => a.imageUrl === primaryImage)?.altText ||
+    resolved.imageAltTexts[0]?.altText ||
+    null
 
   return generateProductMetadata({
     name: product.name || "Furniture Product",
     slug: product.slug || params.slug,
-    description: product.description || product.short_description || "",
+    description: resolved.description || resolved.shortDescription || product.description || product.short_description || "",
     price: Number.parseFloat(product.price) || 0,
-    image: getFirstImage(product.images),
+    image: primaryImage,
     category: product.category_name || "Furniture",
-    metaTitle: seoMeta.seo_title || product.meta_title || null,
-    metaDescription: seoMeta.meta_description || product.meta_description || null,
+    metaTitle: resolved.seoTitle || null,
+    metaDescription: resolved.metaDescription || null,
     keywords: combinedKws.length > 0 ? combinedKws : null,
-    canonicalUrl: seoMeta.canonical_url || null,
+    canonicalUrl: resolved.canonicalUrl || null,
+    ogTitle: resolved.ogTitle || null,
+    ogDescription: resolved.ogDescription || null,
+    ogImage: resolved.ogImage || null,
+    twitterTitle: resolved.twitterTitle || null,
+    twitterDescription: resolved.twitterDescription || null,
+    twitterImage: resolved.twitterImage || null,
+    robotsIndex: resolved.robotsIndex,
+    robotsFollow: resolved.robotsFollow,
+    primaryImageAlt: primaryAlt,
   })
 }
 

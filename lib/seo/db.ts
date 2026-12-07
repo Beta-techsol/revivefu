@@ -1,6 +1,7 @@
 import crypto from "crypto"
 import { sql } from "@/lib/db"
 import type {
+  CategorySeoRunRecord,
   DailyRunRecord,
   IntegrationStatus,
   KeywordResearchData,
@@ -57,6 +58,9 @@ export interface InMemorySeoStore {
   history: OptimizationHistoryRecord[]
   research: Record<string, KeywordResearchData>
   internalLinks: Record<string, Array<SeoInternalLinkSuggestion & { runId?: string; isApproved: boolean }>>
+  categoryMetadata: Record<string, any>
+  categoryRuns: CategorySeoRunRecord[]
+  categoryHistory: any[]
 }
 
 const globalForSeo = globalThis as unknown as {
@@ -99,6 +103,9 @@ export function getInMemorySeoStore(): InMemorySeoStore {
       history: [],
       research: {},
       internalLinks: {},
+      categoryMetadata: {},
+      categoryRuns: [],
+      categoryHistory: [],
     }
   }
   return globalForSeo.__reviveSeoStore
@@ -347,6 +354,7 @@ export async function ensureSeoSchema(): Promise<void> {
       await reconcileProductForeignKeyTable("seo_daily_runs", productIdSqlType, expectedUdt)
       await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS current_stage VARCHAR(64)`)
       await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS progress_state JSONB NOT NULL DEFAULT '{}'`)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS stage_checkpoint JSONB NOT NULL DEFAULT '{}'`)
 
       await sql`
         CREATE UNIQUE INDEX IF NOT EXISTS idx_seo_daily_runs_one_active_per_day
@@ -371,7 +379,16 @@ export async function ensureSeoSchema(): Promise<void> {
           image_alt_texts JSONB DEFAULT '[]',
           faqs JSONB DEFAULT '[]',
           canonical_url VARCHAR(500),
-          search_intent VARCHAR(100),
+          search_intent VARCHAR(200),
+          og_title VARCHAR(255),
+          og_description TEXT,
+          og_image VARCHAR(500),
+          twitter_title VARCHAR(255),
+          twitter_description TEXT,
+          twitter_image VARCHAR(500),
+          robots_index BOOLEAN DEFAULT true,
+          robots_follow BOOLEAN DEFAULT true,
+          related_search_terms JSONB DEFAULT '[]',
           seo_score INTEGER DEFAULT 0,
           score_breakdown JSONB DEFAULT '{}',
           technical_audit JSONB DEFAULT '{}',
@@ -384,6 +401,15 @@ export async function ensureSeoSchema(): Promise<void> {
         )
       `)
       await reconcileProductForeignKeyTable("seo_metadata", productIdSqlType, expectedUdt)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS og_title VARCHAR(255)`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS og_description TEXT`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS og_image VARCHAR(500)`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS twitter_title VARCHAR(255)`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS twitter_description TEXT`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS twitter_image VARCHAR(500)`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS robots_index BOOLEAN DEFAULT true`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS robots_follow BOOLEAN DEFAULT true`)
+      await execSafeDdl(`ALTER TABLE seo_metadata ADD COLUMN IF NOT EXISTS related_search_terms JSONB DEFAULT '[]'`)
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_metadata_last_optimized ON seo_metadata(last_optimized_at)`
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_metadata_score ON seo_metadata(seo_score)`
 
@@ -419,7 +445,7 @@ export async function ensureSeoSchema(): Promise<void> {
           secondary_keywords JSONB DEFAULT '[]',
           long_tail_keywords JSONB DEFAULT '[]',
           semantic_keywords JSONB DEFAULT '[]',
-          search_intent VARCHAR(100),
+          search_intent VARCHAR(200),
           entities JSONB DEFAULT '[]',
           user_questions JSONB DEFAULT '[]',
           intent_gaps JSONB DEFAULT '[]',
@@ -428,12 +454,20 @@ export async function ensureSeoSchema(): Promise<void> {
           autocomplete_suggestions JSONB DEFAULT '[]',
           data_sources JSONB DEFAULT '[]',
           insufficient_gsc_data BOOLEAN NOT NULL DEFAULT true,
+          serp_status VARCHAR(32) DEFAULT 'unavailable',
+          serp_note TEXT,
+          competitor_insights JSONB DEFAULT '[]',
+          market_opportunity_notes JSONB DEFAULT '[]',
           expires_at TIMESTAMP NOT NULL,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
       `)
       await reconcileProductForeignKeyTable("seo_keyword_research", productIdSqlType, expectedUdt)
+      await execSafeDdl(`ALTER TABLE seo_keyword_research ADD COLUMN IF NOT EXISTS serp_status VARCHAR(32) DEFAULT 'unavailable'`)
+      await execSafeDdl(`ALTER TABLE seo_keyword_research ADD COLUMN IF NOT EXISTS serp_note TEXT`)
+      await execSafeDdl(`ALTER TABLE seo_keyword_research ADD COLUMN IF NOT EXISTS competitor_insights JSONB DEFAULT '[]'`)
+      await execSafeDdl(`ALTER TABLE seo_keyword_research ADD COLUMN IF NOT EXISTS market_opportunity_notes JSONB DEFAULT '[]'`)
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_research_product ON seo_keyword_research(product_id, created_at DESC)`
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_research_expires ON seo_keyword_research(expires_at)`
 
@@ -454,6 +488,155 @@ export async function ensureSeoSchema(): Promise<void> {
       `)
       await reconcileProductForeignKeyTable("seo_internal_links", productIdSqlType, expectedUdt)
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_internal_links_product ON seo_internal_links(product_id)`
+
+      // Full Manual SEO + AI Source Preservation columns on products
+      const productSeoCols = [
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS seo_source VARCHAR(16) NOT NULL DEFAULT 'manual'`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS focus_keyword VARCHAR(255)`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS secondary_keywords JSONB DEFAULT '[]'`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS long_tail_keywords JSONB DEFAULT '[]'`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS semantic_keywords JSONB DEFAULT '[]'`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS search_intent VARCHAR(200)`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS canonical_url VARCHAR(500)`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS og_title VARCHAR(255)`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS og_description TEXT`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS og_image VARCHAR(500)`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS twitter_title VARCHAR(255)`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS twitter_description TEXT`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS twitter_image VARCHAR(500)`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS robots_index BOOLEAN NOT NULL DEFAULT true`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS robots_follow BOOLEAN NOT NULL DEFAULT true`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS image_alt_texts JSONB DEFAULT '[]'`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS faqs JSONB DEFAULT '[]'`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS related_search_terms JSONB DEFAULT '[]'`,
+        `ALTER TABLE products ADD COLUMN IF NOT EXISTS internal_links JSONB DEFAULT '[]'`,
+      ]
+      for (const stmt of productSeoCols) {
+        await execSafeDdl(stmt)
+      }
+
+      // Full Category SEO columns on categories + AI Category SEO tables
+      const categoryIdCols = await sql`
+        SELECT data_type, udt_name, character_maximum_length
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'categories'
+          AND column_name = 'id'
+        LIMIT 1
+      `
+      if (categoryIdCols && categoryIdCols.length > 0) {
+        const { sqlType: categoryIdSqlType } = resolveProductIdSqlType(categoryIdCols[0])
+        if (ALLOWED_PRODUCT_ID_TYPES.test(categoryIdSqlType)) {
+          const categorySeoCols = [
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS seo_source VARCHAR(16) NOT NULL DEFAULT 'manual'`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS seo_title VARCHAR(255)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS meta_description TEXT`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS focus_keyword VARCHAR(255)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS secondary_keywords JSONB DEFAULT '[]'`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS long_tail_keywords JSONB DEFAULT '[]'`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS semantic_keywords JSONB DEFAULT '[]'`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS search_intent VARCHAR(200)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS short_intro TEXT`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS seo_content_html TEXT`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS faqs JSONB DEFAULT '[]'`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS related_search_terms JSONB DEFAULT '[]'`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS canonical_url VARCHAR(500)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS og_title VARCHAR(255)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS og_description TEXT`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS og_image VARCHAR(500)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS twitter_title VARCHAR(255)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS twitter_description TEXT`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS twitter_image VARCHAR(500)`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS robots_index BOOLEAN NOT NULL DEFAULT true`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS robots_follow BOOLEAN NOT NULL DEFAULT true`,
+            `ALTER TABLE categories ADD COLUMN IF NOT EXISTS internal_links JSONB DEFAULT '[]'`,
+          ]
+          for (const stmt of categorySeoCols) {
+            await execSafeDdl(stmt)
+          }
+
+          await execSafeDdl(`
+            CREATE TABLE IF NOT EXISTS category_seo_metadata (
+              category_id ${categoryIdSqlType} PRIMARY KEY REFERENCES categories(id) ON DELETE NO ACTION,
+              seo_title VARCHAR(255),
+              meta_description TEXT,
+              focus_keyword VARCHAR(255),
+              secondary_keywords JSONB DEFAULT '[]',
+              long_tail_keywords JSONB DEFAULT '[]',
+              semantic_keywords JSONB DEFAULT '[]',
+              search_intent VARCHAR(200),
+              short_intro TEXT,
+              seo_content_html TEXT,
+              faqs JSONB DEFAULT '[]',
+              related_search_terms JSONB DEFAULT '[]',
+              canonical_url VARCHAR(500),
+              og_title VARCHAR(255),
+              og_description TEXT,
+              og_image VARCHAR(500),
+              twitter_title VARCHAR(255),
+              twitter_description TEXT,
+              twitter_image VARCHAR(500),
+              robots_index BOOLEAN DEFAULT true,
+              robots_follow BOOLEAN DEFAULT true,
+              internal_links JSONB DEFAULT '[]',
+              seo_score INTEGER DEFAULT 0,
+              score_breakdown JSONB DEFAULT '{}',
+              technical_audit JSONB DEFAULT '{}',
+              last_model VARCHAR(100),
+              last_optimized_at TIMESTAMP,
+              approved_by VARCHAR(255),
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+          `)
+
+          await execSafeDdl(`
+            CREATE TABLE IF NOT EXISTS category_seo_runs (
+              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+              category_id ${categoryIdSqlType} NOT NULL REFERENCES categories(id) ON DELETE NO ACTION,
+              status VARCHAR(32) NOT NULL CHECK (status IN ('processing', 'awaiting_approval', 'approved', 'rejected', 'failed')),
+              ai_provider VARCHAR(64) NOT NULL DEFAULT 'google-gemini',
+              ai_model VARCHAR(100) NOT NULL,
+              before_snapshot JSONB NOT NULL DEFAULT '{}',
+              generated_payload JSONB,
+              validation_report JSONB,
+              current_stage VARCHAR(64),
+              progress_state JSONB NOT NULL DEFAULT '{}',
+              stage_checkpoint JSONB NOT NULL DEFAULT '{}',
+              score_before INTEGER DEFAULT 0,
+              score_after INTEGER DEFAULT 0,
+              error_message TEXT,
+              initiated_by VARCHAR(255),
+              approved_by VARCHAR(255),
+              started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              completed_at TIMESTAMP,
+              approved_at TIMESTAMP,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+          `)
+          await sql`CREATE INDEX IF NOT EXISTS idx_cat_seo_runs_cat ON category_seo_runs(category_id, started_at DESC)`
+
+          await execSafeDdl(`
+            CREATE TABLE IF NOT EXISTS category_seo_history (
+              id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+              category_id ${categoryIdSqlType} NOT NULL REFERENCES categories(id) ON DELETE NO ACTION,
+              run_id UUID REFERENCES category_seo_runs(id) ON DELETE SET NULL,
+              previous_fields JSONB NOT NULL,
+              new_fields JSONB NOT NULL,
+              score_before INTEGER DEFAULT 0,
+              score_after INTEGER DEFAULT 0,
+              ai_provider VARCHAR(64) NOT NULL DEFAULT 'google-gemini',
+              ai_model VARCHAR(100) NOT NULL,
+              approval_status VARCHAR(32) NOT NULL CHECK (approval_status IN ('approved', 'rejected', 'restored')),
+              admin_id VARCHAR(255),
+              admin_email VARCHAR(255),
+              notes TEXT,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+          `)
+        }
+      }
     })().catch((err) => {
       globalForSeo.__reviveSeoSchemaReady = undefined
       throw err

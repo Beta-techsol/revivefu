@@ -23,24 +23,36 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { sanitizeSeoHtmlSafe } from "@/lib/seo/html-sanitizer"
-import type { DailyRunRecord, SeoQualityScore } from "@/lib/seo/types"
+import type { ActivationMode, DailyRunRecord, SeoImageAltText, SeoQualityScore } from "@/lib/seo/types"
 
 interface BeforeAfterReviewProps {
   run: DailyRunRecord | null
   busyAction: "approve" | "reject" | "regenerate" | null
   running?: boolean
-  onApprove: (edits?: {
-    seoTitle: string
-    metaDescription: string
-    focusKeyword: string
-    secondaryKeywords: string[]
-    longTailKeywords: string[]
-    shortDescription: string
-    descriptionHtml: string
-    applyDescription: boolean
-    imageAltTexts: Array<{ imageUrl: string; altText: string }>
-    faqs: Array<{ question: string; answer: string }>
-  }) => Promise<void>
+  onApprove: (
+    edits?: {
+      seoTitle: string
+      metaDescription: string
+      focusKeyword: string
+      secondaryKeywords: string[]
+      longTailKeywords: string[]
+      semanticKeywords: string[]
+      searchIntent: string
+      shortDescription: string
+      descriptionHtml: string
+      applyDescription: boolean
+      ogTitle: string
+      ogDescription: string
+      twitterTitle: string
+      twitterDescription: string
+      robotsIndex: boolean
+      robotsFollow: boolean
+      relatedSearchTerms: string[]
+      imageAltTexts: SeoImageAltText[]
+      faqs: Array<{ question: string; answer: string }>
+    },
+    activationMode?: ActivationMode,
+  ) => Promise<void>
   onReject: (reason: string) => Promise<void>
   onRegenerate: () => Promise<void>
   onTriggerRun: () => Promise<void>
@@ -98,10 +110,19 @@ export default function BeforeAfterReview({
   const [focusKeyword, setFocusKeyword] = useState("")
   const [secondaryText, setSecondaryText] = useState("")
   const [longTailText, setLongTailText] = useState("")
+  const [semanticText, setSemanticText] = useState("")
+  const [searchIntent, setSearchIntent] = useState("")
   const [shortDescription, setShortDescription] = useState("")
   const [descriptionHtml, setDescriptionHtml] = useState("")
   const [applyDescription, setApplyDescription] = useState(true)
-  const [imageAltTexts, setImageAltTexts] = useState<Array<{ imageUrl: string; altText: string }>>([])
+  const [ogTitle, setOgTitle] = useState("")
+  const [ogDescription, setOgDescription] = useState("")
+  const [twitterTitle, setTwitterTitle] = useState("")
+  const [twitterDescription, setTwitterDescription] = useState("")
+  const [robotsIndex, setRobotsIndex] = useState(true)
+  const [robotsFollow, setRobotsFollow] = useState(true)
+  const [relatedSearchText, setRelatedSearchText] = useState("")
+  const [imageAltTexts, setImageAltTexts] = useState<SeoImageAltText[]>([])
   const [faqs, setFaqs] = useState<Array<{ question: string; answer: string }>>([])
 
   useEffect(() => {
@@ -112,9 +133,18 @@ export default function BeforeAfterReview({
     setFocusKeyword(p.focusKeyword || "")
     setSecondaryText((p.secondaryKeywords || []).join(", "))
     setLongTailText((p.longTailKeywords || []).join(", "))
+    setSemanticText((p.semanticKeywords || []).join(", "))
+    setSearchIntent(p.searchIntent || "")
     setShortDescription(p.shortDescription || "")
     setDescriptionHtml(p.descriptionHtml || "")
     setApplyDescription(Boolean(p.shouldRewriteDescription))
+    setOgTitle(p.ogTitle || p.seoTitle || "")
+    setOgDescription(p.ogDescription || p.metaDescription || "")
+    setTwitterTitle(p.twitterTitle || p.seoTitle || "")
+    setTwitterDescription(p.twitterDescription || p.metaDescription || "")
+    setRobotsIndex(p.robotsIndex !== false)
+    setRobotsFollow(p.robotsFollow !== false)
+    setRelatedSearchText((p.relatedSearchTerms || []).join(", "))
     setImageAltTexts(p.imageAltTexts || [])
     setFaqs(p.faqs || [])
     setEditMode(false)
@@ -156,29 +186,47 @@ export default function BeforeAfterReview({
   const isEditable = run.status === "awaiting_approval"
   const scoreDelta = run.scoreAfter - run.scoreBefore
 
-  const handleSaveApproved = () => {
+  const handleSaveApproved = (mode: ActivationMode) => {
     if (!editMode) {
-      onApprove()
+      onApprove(undefined, mode)
       return
     }
-    onApprove({
-      seoTitle,
-      metaDescription,
-      focusKeyword,
-      secondaryKeywords: secondaryText
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-      longTailKeywords: longTailText
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-      shortDescription,
-      descriptionHtml,
-      applyDescription,
-      imageAltTexts,
-      faqs: faqs.filter((f) => f.question.trim() && f.answer.trim()),
-    })
+    onApprove(
+      {
+        seoTitle,
+        metaDescription,
+        focusKeyword,
+        secondaryKeywords: secondaryText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        longTailKeywords: longTailText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        semanticKeywords: semanticText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        searchIntent,
+        shortDescription,
+        descriptionHtml,
+        applyDescription,
+        ogTitle,
+        ogDescription,
+        twitterTitle,
+        twitterDescription,
+        robotsIndex,
+        robotsFollow,
+        relatedSearchTerms: relatedSearchText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        imageAltTexts,
+        faqs: faqs.filter((f) => f.question.trim() && f.answer.trim()),
+      },
+      mode,
+    )
   }
 
   const titleCharCount = (editMode ? seoTitle : after.seoTitle).length
@@ -272,8 +320,17 @@ export default function BeforeAfterReview({
                   REJECT
                 </Button>
                 <Button
+                  variant="outline"
                   size="sm"
-                  onClick={handleSaveApproved}
+                  onClick={() => handleSaveApproved("save_ai_only")}
+                  disabled={busyAction !== null}
+                  title="Saves AI SEO draft without switching product off Manual SEO"
+                >
+                  Save AI Draft Only
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => handleSaveApproved("activate_ai")}
                   disabled={busyAction !== null}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
                 >
@@ -282,7 +339,7 @@ export default function BeforeAfterReview({
                   ) : (
                     <Check className="w-4 h-4 mr-1.5" />
                   )}
-                  APPROVE &amp; SAVE
+                  APPROVE &amp; ACTIVATE AI SEO
                 </Button>
               </div>
             )}
@@ -477,12 +534,18 @@ export default function BeforeAfterReview({
               <div>
                 <Label className="text-xs uppercase tracking-wider text-gray-500">Long-Tail &amp; Semantic Keywords</Label>
                 {editMode ? (
-                  <Input
-                    value={longTailText}
-                    onChange={(e) => setLongTailText(e.target.value)}
-                    placeholder="Comma-separated long-tail phrases"
-                    className="mt-1"
-                  />
+                  <div className="space-y-1.5 mt-1">
+                    <Input
+                      value={longTailText}
+                      onChange={(e) => setLongTailText(e.target.value)}
+                      placeholder="Comma-separated long-tail phrases"
+                    />
+                    <Input
+                      value={semanticText}
+                      onChange={(e) => setSemanticText(e.target.value)}
+                      placeholder="Comma-separated semantic keywords"
+                    />
+                  </div>
                 ) : (
                   <p className="mt-1 text-xs text-gray-700 leading-relaxed">
                     <strong>Long-tail:</strong> {after.longTailKeywords.join(" · ")}
@@ -491,6 +554,74 @@ export default function BeforeAfterReview({
                   </p>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* Open Graph & Twitter Tags */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pb-5 border-b border-gray-100">
+            <div className="space-y-2">
+              <Label className="text-xs uppercase tracking-wider text-gray-500">
+                Before — Social Tags (OG / Twitter)
+              </Label>
+              <div className="p-3 rounded-md border border-gray-200 bg-gray-50 text-xs text-gray-700 space-y-1">
+                <div>
+                  <strong>OG Title:</strong> {before.ogTitle || "(Not set)"}
+                </div>
+                <div>
+                  <strong>OG Desc:</strong> {before.ogDescription || "(Not set)"}
+                </div>
+                <div>
+                  <strong>Twitter Title:</strong> {before.twitterTitle || "(Not set)"}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs uppercase tracking-wider text-emerald-700 font-semibold">
+                After — Proposed Open Graph &amp; Twitter Cards
+              </Label>
+              {editMode ? (
+                <div className="space-y-2 p-3 rounded-md border border-emerald-200 bg-emerald-50/20">
+                  <Input
+                    value={ogTitle}
+                    onChange={(e) => setOgTitle(e.target.value)}
+                    placeholder="OG Title"
+                    className="h-8 text-xs bg-white"
+                  />
+                  <Textarea
+                    value={ogDescription}
+                    onChange={(e) => setOgDescription(e.target.value)}
+                    placeholder="OG Description"
+                    rows={2}
+                    className="text-xs bg-white"
+                  />
+                  <Input
+                    value={twitterTitle}
+                    onChange={(e) => setTwitterTitle(e.target.value)}
+                    placeholder="Twitter Title"
+                    className="h-8 text-xs bg-white"
+                  />
+                  <Textarea
+                    value={twitterDescription}
+                    onChange={(e) => setTwitterDescription(e.target.value)}
+                    placeholder="Twitter Description"
+                    rows={2}
+                    className="text-xs bg-white"
+                  />
+                </div>
+              ) : (
+                <div className="p-3 rounded-md border border-emerald-200 bg-emerald-50/40 text-xs text-gray-800 space-y-1">
+                  <div>
+                    <strong>OG Title:</strong> {after.ogTitle || after.seoTitle}
+                  </div>
+                  <div>
+                    <strong>OG Desc:</strong> {after.ogDescription || after.metaDescription}
+                  </div>
+                  <div>
+                    <strong>Twitter Title:</strong> {after.twitterTitle || after.seoTitle}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -610,19 +741,48 @@ export default function BeforeAfterReview({
                         {prevAlt}
                       </div>
                       <div className="lg:col-span-5">
-                        <span className="text-[11px] text-emerald-700 font-semibold block">After ALT</span>
+                        <span className="text-[11px] text-emerald-700 font-semibold block">After ALT, Title &amp; Description</span>
                         {editMode ? (
-                          <Input
-                            value={item.altText}
-                            onChange={(e) => {
-                              const next = [...imageAltTexts]
-                              next[idx] = { ...next[idx], altText: e.target.value }
-                              setImageAltTexts(next)
-                            }}
-                            className="h-8 text-xs mt-0.5"
-                          />
+                          <div className="space-y-1 mt-0.5">
+                            <Input
+                              value={item.altText}
+                              onChange={(e) => {
+                                const next = [...imageAltTexts]
+                                next[idx] = { ...next[idx], altText: e.target.value }
+                                setImageAltTexts(next)
+                              }}
+                              placeholder="ALT Text"
+                              className="h-8 text-xs"
+                            />
+                            <Input
+                              value={item.title || ""}
+                              onChange={(e) => {
+                                const next = [...imageAltTexts]
+                                next[idx] = { ...next[idx], title: e.target.value }
+                                setImageAltTexts(next)
+                              }}
+                              placeholder="Image Title"
+                              className="h-7 text-xs"
+                            />
+                            <Input
+                              value={item.description || ""}
+                              onChange={(e) => {
+                                const next = [...imageAltTexts]
+                                next[idx] = { ...next[idx], description: e.target.value }
+                                setImageAltTexts(next)
+                              }}
+                              placeholder="Image Caption / Description"
+                              className="h-7 text-xs"
+                            />
+                          </div>
                         ) : (
-                          <span className="text-gray-900 font-medium">{item.altText}</span>
+                          <div className="space-y-0.5">
+                            <span className="text-gray-900 font-medium block">{item.altText}</span>
+                            {item.title && <span className="text-[11px] text-gray-600 block">Title: {item.title}</span>}
+                            {item.description && (
+                              <span className="text-[11px] text-gray-500 block">{item.description}</span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

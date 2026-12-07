@@ -11,6 +11,7 @@ interface ProductTabsProps {
     specifications: { [key: string]: string }
     faqs?: { question: string; answer: string }[]
     internalLinks?: { targetType: string; targetTitle: string; targetUrl: string; anchorText: string }[]
+    relatedSearchTerms?: string[]
     reviews: {
       id: string
       name: string
@@ -25,6 +26,7 @@ export default function ProductTabs({ product }: ProductTabsProps) {
   const hasHtmlMarkup = /<(h2|h3|h4|p|ul|ol|li|strong|em|br|a)\b/i.test(product.description || "")
   const faqs = Array.isArray(product.faqs) ? product.faqs : []
   const internalLinks = Array.isArray(product.internalLinks) ? product.internalLinks : []
+  const relatedSearchTerms = Array.isArray(product.relatedSearchTerms) ? product.relatedSearchTerms : []
 
   return (
     <div className="mt-16">
@@ -51,7 +53,7 @@ export default function ProductTabs({ product }: ProductTabsProps) {
           {internalLinks.length > 0 && (
             <div className="pt-4 border-t border-gray-200">
               <h3 className="text-sm font-semibold text-gray-900 mb-2">Explore Related Office Collections & Guides</h3>
-              <div className="flex flex-wrap gap-4 text-sm">
+              <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
                 {internalLinks.map((lnk, idx) => (
                   <Link
                     key={`${lnk.targetUrl}-${idx}`}
@@ -59,6 +61,23 @@ export default function ProductTabs({ product }: ProductTabsProps) {
                     className="text-[#C53D39] hover:underline font-medium"
                   >
                     {lnk.anchorText || lnk.targetTitle}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {relatedSearchTerms.length > 0 && (
+            <div className="pt-4 border-t border-gray-200">
+              <h3 className="text-sm font-semibold text-gray-900 mb-2">Related Searches</h3>
+              <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-gray-600">
+                {relatedSearchTerms.map((term, idx) => (
+                  <Link
+                    key={`${term}-${idx}`}
+                    href={`/shop?search=${encodeURIComponent(term)}`}
+                    className="hover:text-[#C53D39] hover:underline"
+                  >
+                    {term}
                   </Link>
                 ))}
               </div>

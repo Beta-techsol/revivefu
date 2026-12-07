@@ -1,4 +1,6 @@
 export type DailyRunStatus = "processing" | "awaiting_approval" | "approved" | "rejected" | "failed"
+export type SeoSource = "manual" | "ai"
+export type ActivationMode = "activate_ai" | "save_ai_only"
 
 export interface SeoSettings {
   geminiModel: string
@@ -49,6 +51,7 @@ export interface SeoQualityScore {
   categories: SeoScoreCategory[]
   allIssues: string[]
   recommendations: string[]
+  missingAttributes?: string[]
 }
 
 export interface GscQueryRow {
@@ -103,6 +106,10 @@ export interface KeywordResearchData {
   autocompleteSuggestions: string[]
   dataSources: string[]
   insufficientGscData: boolean
+  serpStatus: "available" | "unavailable"
+  serpNote: string
+  competitorInsights: string[]
+  marketOpportunityNotes: string[]
   cachedAt: string
   expiresAt: string
 }
@@ -124,6 +131,8 @@ export interface SeoInternalLinkSuggestion {
 export interface SeoImageAltText {
   imageUrl: string
   altText: string
+  title?: string
+  description?: string
 }
 
 export interface GeneratedSeoPayload {
@@ -136,11 +145,21 @@ export interface GeneratedSeoPayload {
   searchIntent: string
   entities: string[]
   userQuestions: string[]
+  relatedSearchTerms: string[]
   intentGaps: string[]
   shortDescription: string
   descriptionHtml: string
   shouldRewriteDescription: boolean
   descriptionRewriteReason: string
+  ogTitle: string
+  ogDescription: string
+  ogImage?: string
+  twitterTitle: string
+  twitterDescription: string
+  twitterImage?: string
+  canonicalUrl?: string
+  robotsIndex: boolean
+  robotsFollow: boolean
   imageAltTexts: SeoImageAltText[]
   faqs: SeoFaqItem[]
   internalLinks: SeoInternalLinkSuggestion[]
@@ -170,16 +189,93 @@ export interface ProductSeoSnapshot {
   averageRating: number
   reviewCount: number
   productUrl: string
+  seoSource: SeoSource
   seoTitle: string
   metaDescription: string
   focusKeyword: string
   secondaryKeywords: string[]
   longTailKeywords: string[]
+  semanticKeywords: string[]
+  searchIntent: string
+  canonicalUrl: string
+  ogTitle: string
+  ogDescription: string
+  ogImage: string
+  twitterTitle: string
+  twitterDescription: string
+  twitterImage: string
+  robotsIndex: boolean
+  robotsFollow: boolean
   shortDescription: string
   description: string
   imageAltTexts: SeoImageAltText[]
   faqs: SeoFaqItem[]
+  relatedSearchTerms: string[]
   internalLinks: SeoInternalLinkSuggestion[]
+}
+
+export interface CategorySeoSnapshot {
+  categoryId: string
+  slug: string
+  name: string
+  description: string
+  imageUrl: string
+  parentId: string | null
+  isActive: boolean
+  productCount: number
+  sampleProducts: Array<{
+    id: string
+    name: string
+    slug: string
+    price: number
+    material: string | null
+    color: string | null
+  }>
+  categoryUrl: string
+  seoSource: SeoSource
+  seoTitle: string
+  metaDescription: string
+  focusKeyword: string
+  secondaryKeywords: string[]
+  longTailKeywords: string[]
+  semanticKeywords: string[]
+  searchIntent: string
+  shortIntro: string
+  seoContentHtml: string
+  faqs: SeoFaqItem[]
+  relatedSearchTerms: string[]
+  canonicalUrl: string
+  ogTitle: string
+  ogDescription: string
+  ogImage: string
+  twitterTitle: string
+  twitterDescription: string
+  twitterImage: string
+  robotsIndex: boolean
+  robotsFollow: boolean
+  internalLinks: SeoInternalLinkSuggestion[]
+}
+
+export interface CategorySeoPayload {
+  seoTitle: string
+  metaDescription: string
+  focusKeyword: string
+  secondaryKeywords: string[]
+  longTailKeywords: string[]
+  semanticKeywords: string[]
+  searchIntent: string
+  shortIntro: string
+  seoContentHtml: string
+  ogTitle: string
+  ogDescription: string
+  twitterTitle: string
+  twitterDescription: string
+  robotsIndex: boolean
+  robotsFollow: boolean
+  relatedSearchTerms: string[]
+  faqs: SeoFaqItem[]
+  internalLinks: SeoInternalLinkSuggestion[]
+  editorialNotes: string
 }
 
 export interface TechnicalCheckItem {
@@ -199,6 +295,8 @@ export interface TechnicalAuditResult {
   checks: TechnicalCheckItem[]
   productJsonLd: Record<string, unknown>
   breadcrumbJsonLd: Record<string, unknown>
+  faqJsonLd?: Record<string, unknown> | null
+  collectionJsonLd?: Record<string, unknown> | null
   jsonLdValidation: {
     valid: boolean
     errors: string[]
@@ -246,11 +344,13 @@ export interface RunTelemetry {
     | "failed"
   gscStatus: "not_checked" | "checking" | "live" | "cached" | "unavailable" | "error"
   ga4Status: "not_checked" | "checking" | "live" | "cached" | "skipped" | "error"
+  serpStatus?: "available" | "unavailable"
   autocompleteRequestsMade: number
   autocompleteSuggestionsCount: number
   internalLinkCandidatesCount: number
   failedBeforeGemini: boolean | null
   totalDurationMs: number | null
+  resumedFromStage?: SeoStageKey | null
 }
 
 export interface RunProgressState {
@@ -268,6 +368,27 @@ export interface RunProgressState {
   telemetry: RunTelemetry
 }
 
+export interface RunStageCheckpoint {
+  analyzedProduct?: {
+    scoreBeforeObj: SeoQualityScore
+    technicalAudit: TechnicalAuditResult
+  }
+  researchStage?: {
+    research: KeywordResearchData
+    linkContext: {
+      officeCategories: Array<{ id: string; name: string; slug: string }>
+      relatedProducts: Array<{ id: string; name: string; slug: string; categoryName: string | null }>
+      relevantBlogs: Array<{ id: string; title: string; slug: string; category: string | null }>
+    }
+    fromCache: boolean
+    autocompleteRequestsMade: number
+  }
+  geminiStage?: {
+    payload: GeneratedSeoPayload
+    modelUsed: string
+  }
+}
+
 export interface DailyRunRecord {
   id: string
   runDate: string
@@ -275,6 +396,7 @@ export interface DailyRunRecord {
   status: DailyRunStatus
   currentStage?: SeoStageKey | null
   progressState?: RunProgressState | null
+  stageCheckpoint?: RunStageCheckpoint | null
   selectionReason: string | null
   aiProvider: string
   aiModel: string
@@ -288,6 +410,29 @@ export interface DailyRunRecord {
   scoreAfterBreakdown?: SeoQualityScore | null
   technicalAudit?: TechnicalAuditResult | null
   research?: KeywordResearchData | null
+  errorMessage: string | null
+  initiatedBy: string | null
+  approvedBy: string | null
+  startedAt: string
+  completedAt: string | null
+  approvedAt: string | null
+}
+
+export interface CategorySeoRunRecord {
+  id: string
+  categoryId: string
+  status: DailyRunStatus
+  currentStage?: SeoStageKey | null
+  progressState?: RunProgressState | null
+  aiProvider: string
+  aiModel: string
+  beforeSnapshot: CategorySeoSnapshot
+  generatedPayload: CategorySeoPayload | null
+  scoreBefore: number
+  scoreAfter: number
+  scoreBeforeBreakdown?: SeoQualityScore | null
+  scoreAfterBreakdown?: SeoQualityScore | null
+  technicalAudit?: TechnicalAuditResult | null
   errorMessage: string | null
   initiatedBy: string | null
   approvedBy: string | null

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import {
   AlertCircle,
   CheckCircle2,
+  FolderTree,
   History,
   LayoutDashboard,
   Loader2,
@@ -17,13 +18,14 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import BeforeAfterReview from "@/components/admin/seo/before-after-review"
+import CategorySeoPanel from "@/components/admin/seo/category-seo-panel"
 import HistoryRestorePanel from "@/components/admin/seo/history-restore-panel"
 import IntegrationsSettingsPanel from "@/components/admin/seo/integrations-settings-panel"
 import KeywordResearchPanel from "@/components/admin/seo/keyword-research-panel"
 import SeoOverviewPanel, { type OverviewData } from "@/components/admin/seo/seo-overview-panel"
 import SeoProgressTracker from "@/components/admin/seo/seo-progress-tracker"
 import TechnicalAuditPanel from "@/components/admin/seo/technical-audit-panel"
-import type { OptimizationHistoryRecord, RunProgressState, SeoStageKey } from "@/lib/seo/types"
+import type { ActivationMode, OptimizationHistoryRecord, RunProgressState, SeoStageKey } from "@/lib/seo/types"
 
 const STAGE_TEMPLATE: Array<{ key: SeoStageKey; stepNumber: number; label: string }> = [
   { key: "initializing", stepNumber: 1, label: "Initializing SEO Engine" },
@@ -303,12 +305,12 @@ export default function AdminSeoPage() {
     }
   }
 
-  const handleRunTodaySeo = async (reoptimizeProductId?: string | null) => {
+  const handleRunTodaySeo = async (reoptimizeProductId?: string | null, retryRunId?: string | null) => {
     if (runningDaily) return
     clearBanners()
     lastOverrideIdRef.current = reoptimizeProductId || null
     autoSwitchOnFinishRef.current = true
-    activeRunIdRef.current = null
+    activeRunIdRef.current = retryRunId || null
 
     const modelName = overview?.settings?.geminiModel || "gemini-4-hydrogen"
     const bootstrap = createClientBootstrapProgress(modelName)
@@ -322,7 +324,7 @@ export default function AdminSeoPage() {
     setRunningDaily(true)
 
     // Poll DB state every 3.5s while POST executes so all 7 backend stages appear live
-    startPolling(null)
+    startPolling(retryRunId || null)
 
     const controller = new AbortController()
     const clientTimeout = setTimeout(() => controller.abort(), 58000)
@@ -333,7 +335,10 @@ export default function AdminSeoPage() {
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         signal: controller.signal,
-        body: JSON.stringify({ reoptimizeProductId: reoptimizeProductId || null }),
+        body: JSON.stringify({
+          reoptimizeProductId: reoptimizeProductId || null,
+          retryRunId: retryRunId || null,
+        }),
       })
       const json = await res.json()
 
@@ -430,7 +435,7 @@ export default function AdminSeoPage() {
     }
   }
 
-  const handleApprove = async (edits?: any) => {
+  const handleApprove = async (edits?: any, activationMode: ActivationMode = "activate_ai") => {
     if (!overview?.todayRun?.id) return
     clearBanners()
     setBusyAction("approve")
@@ -441,6 +446,7 @@ export default function AdminSeoPage() {
         credentials: "include",
         body: JSON.stringify({
           runId: overview.todayRun.id,
+          activationMode,
           edits,
         }),
       })
@@ -602,7 +608,7 @@ export default function AdminSeoPage() {
           productName={liveProductMeta?.name}
           productSlug={liveProductMeta?.slug}
           checkingStatus={checkingStatus}
-          onRetry={() => void handleRunTodaySeo(lastOverrideIdRef.current)}
+          onRetry={(retryRunId) => void handleRunTodaySeo(lastOverrideIdRef.current, retryRunId)}
           onCheckStatus={() => void handleCheckLiveStatus()}
           onOpenReview={() => {
             setActiveTab("optimizer")
@@ -625,6 +631,10 @@ export default function AdminSeoPage() {
             {overview?.todayRun?.status === "awaiting_approval" && (
               <span className="ml-1 w-2 h-2 rounded-full bg-amber-500 inline-block" />
             )}
+          </TabsTrigger>
+          <TabsTrigger value="categories" className="text-xs sm:text-sm gap-1.5">
+            <FolderTree className="w-4 h-4" />
+            Category SEO
           </TabsTrigger>
           <TabsTrigger value="history" className="text-xs sm:text-sm gap-1.5">
             <History className="w-4 h-4" />
@@ -667,6 +677,19 @@ export default function AdminSeoPage() {
             onReject={handleReject}
             onRegenerate={handleRegenerate}
             onTriggerRun={() => handleRunTodaySeo(null)}
+          />
+        </TabsContent>
+
+        <TabsContent value="categories">
+          <CategorySeoPanel
+            onSuccess={(msg) => {
+              setBannerError(null)
+              setBannerSuccess(msg)
+            }}
+            onError={(msg) => {
+              setBannerSuccess(null)
+              setBannerError(msg)
+            }}
           />
         </TabsContent>
 

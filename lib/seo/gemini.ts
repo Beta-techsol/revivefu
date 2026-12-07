@@ -127,50 +127,64 @@ export async function listVerifiedGeminiModels(): Promise<{
   }
 }
 
+function truncateAtWord(text: string, maxLen: number): string {
+  const clean = text.trim()
+  if (clean.length <= maxLen) return clean
+  const sliced = clean.slice(0, maxLen)
+  const lastSpace = sliced.lastIndexOf(" ")
+  if (lastSpace > Math.floor(maxLen * 0.6)) {
+    return sliced.slice(0, lastSpace).trim()
+  }
+  return sliced.trim()
+}
+
 const generatedPayloadSchema = z.object({
-  seoTitle: z.string().min(10).max(120),
-  metaDescription: z.string().min(40).max(260),
-  focusKeyword: z.string().min(2).max(100),
-  secondaryKeywords: z.array(z.string().min(2).max(100)).min(2).max(10),
-  longTailKeywords: z.array(z.string().min(3).max(140)).min(2).max(10),
-  semanticKeywords: z.array(z.string().min(2).max(100)).min(2).max(12),
-  searchIntent: z.string().min(3).max(120),
-  entities: z.array(z.string().min(2).max(100)).min(1).max(15),
-  userQuestions: z.array(z.string().min(5).max(200)).max(8),
-  intentGaps: z.array(z.string().min(4).max(220)).max(8),
-  shortDescription: z.string().min(20).max(400),
-  descriptionHtml: z.string().min(40).max(8000),
+  seoTitle: z.string().trim().min(5).max(300),
+  metaDescription: z.string().trim().min(20).max(600),
+  focusKeyword: z.string().trim().min(2).max(200),
+  secondaryKeywords: z.array(z.string().trim().min(1).max(200)).min(1).max(15),
+  longTailKeywords: z.array(z.string().trim().min(2).max(250)).min(1).max(15),
+  semanticKeywords: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+  searchIntent: z.string().trim().min(2).max(400),
+  entities: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
+  userQuestions: z.array(z.string().trim().min(3).max(400)).max(12),
+  intentGaps: z.array(z.string().trim().min(3).max(400)).max(12),
+  shortDescription: z.string().trim().min(10).max(800),
+  descriptionHtml: z.string().trim().max(15000),
   shouldRewriteDescription: z.boolean(),
-  descriptionRewriteReason: z.string().min(3).max(400),
+  descriptionRewriteReason: z.string().trim().min(2).max(800),
   imageAltTexts: z
     .array(
       z.object({
-        imageUrl: z.string().min(1),
-        altText: z.string().min(5).max(160),
+        imageUrl: z.string().trim().min(1),
+        altText: z.string().trim().min(3).max(300),
       }),
     )
-    .max(20),
+    .max(30),
   faqs: z
     .array(
       z.object({
-        question: z.string().min(5).max(220),
-        answer: z.string().min(10).max(600),
+        question: z.string().trim().min(3).max(400),
+        answer: z.string().trim().min(5).max(1200),
       }),
     )
-    .max(6),
+    .max(10),
   internalLinks: z
     .array(
       z.object({
-        targetType: z.enum(["category", "product", "blog"]),
-        targetId: z.string(),
-        targetTitle: z.string().min(2).max(200),
-        targetUrl: z.string().min(1).max(300),
-        anchorText: z.string().min(2).max(140),
-        relevanceReason: z.string().min(3).max(300),
+        targetType: z.preprocess(
+          (v) => (typeof v === "string" ? v.trim().toLowerCase() : v),
+          z.enum(["category", "product", "blog"]),
+        ),
+        targetId: z.string().trim(),
+        targetTitle: z.string().trim().min(1).max(300),
+        targetUrl: z.string().trim().min(1).max(500),
+        anchorText: z.string().trim().min(1).max(250),
+        relevanceReason: z.string().trim().min(2).max(500),
       }),
     )
-    .max(8),
-  editorialNotes: z.string().min(3).max(600),
+    .max(12),
+  editorialNotes: z.string().trim().min(2).max(1200),
 })
 
 export async function generateProductSeoWithGemini(params: {
@@ -269,13 +283,13 @@ STRICT WRITING & ACCURACY RULES:
         responseSchema: {
           type: Type.OBJECT,
           properties: {
-            seoTitle: { type: Type.STRING, description: "Natural SEO title targeting 50-60 characters." },
+            seoTitle: { type: Type.STRING, description: "Natural SEO title targeting 50-65 characters (strictly <= 90 chars)." },
             metaDescription: { type: Type.STRING, description: "Compelling unique meta description targeting 140-160 characters." },
-            focusKeyword: { type: Type.STRING },
+            focusKeyword: { type: Type.STRING, description: "Single primary focus keyword phrase (2-6 words, <= 80 chars)." },
             secondaryKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
             longTailKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
             semanticKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-            searchIntent: { type: Type.STRING },
+            searchIntent: { type: Type.STRING, description: "Concise search intent label (e.g. 'Commercial Investigation / Transactional', <= 80 chars)." },
             entities: { type: Type.ARRAY, items: { type: Type.STRING } },
             userQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
             intentGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -364,27 +378,37 @@ STRICT WRITING & ACCURACY RULES:
     throw new Error("Gemini returned an empty response.")
   }
 
+  const cleanJsonText = responseText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim()
+
   let parsedRaw: unknown
   try {
-    parsedRaw = JSON.parse(responseText.trim())
+    parsedRaw = JSON.parse(cleanJsonText)
   } catch {
     throw new Error("Gemini returned malformed JSON. No changes were saved.")
   }
 
   const validated = generatedPayloadSchema.safeParse(parsedRaw)
   if (!validated.success) {
-    throw new Error(`AI output failed schema validation: ${validated.error.issues[0]?.message || "invalid structure"}`)
+    const firstIssue = validated.error.issues[0]
+    const issuePath = firstIssue?.path?.length ? `${firstIssue.path.join(".")}: ` : ""
+    throw new Error(`AI output failed schema validation: ${issuePath}${firstIssue?.message || "invalid structure"}`)
   }
 
   const data = validated.data
 
   // Align imageAltTexts strictly to actual existing product image URLs (never change URLs)
-  const altByUrl = new Map(data.imageAltTexts.map((item) => [item.imageUrl.trim(), sanitizePlainText(item.altText, 160)]))
+  const altByUrl = new Map(
+    data.imageAltTexts.map((item) => [item.imageUrl.trim(), truncateAtWord(sanitizePlainText(item.altText, 240), 155)]),
+  )
   const normalizedAlts = product.images.map((imgUrl, idx) => ({
     imageUrl: imgUrl,
     altText:
       altByUrl.get(imgUrl) ||
-      sanitizePlainText(data.imageAltTexts[idx]?.altText, 160) ||
+      truncateAtWord(sanitizePlainText(data.imageAltTexts[idx]?.altText, 240), 155) ||
       `${product.name} - View ${idx + 1}`,
   }))
 
@@ -396,36 +420,47 @@ STRICT WRITING & ACCURACY RULES:
       return {
         targetType: lnk.targetType,
         targetId: sanitizePlainText(lnk.targetId, 100),
-        targetTitle: sanitizePlainText(lnk.targetTitle, 180),
+        targetTitle: truncateAtWord(sanitizePlainText(lnk.targetTitle, 240), 180),
         targetUrl: cleanPath,
-        anchorText: sanitizePlainText(lnk.anchorText, 120),
-        relevanceReason: sanitizePlainText(lnk.relevanceReason, 280),
+        anchorText: truncateAtWord(sanitizePlainText(lnk.anchorText, 200), 120),
+        relevanceReason: truncateAtWord(sanitizePlainText(lnk.relevanceReason, 400), 280),
       }
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
+    .slice(0, 8)
 
   const sanitizedPayload: GeneratedSeoPayload = {
-    seoTitle: sanitizePlainText(data.seoTitle, 120),
-    metaDescription: sanitizePlainText(data.metaDescription, 240),
-    focusKeyword: sanitizePlainText(data.focusKeyword, 100),
-    secondaryKeywords: Array.from(new Set(data.secondaryKeywords.map((k) => sanitizePlainText(k, 90)).filter(Boolean))),
-    longTailKeywords: Array.from(new Set(data.longTailKeywords.map((k) => sanitizePlainText(k, 120)).filter(Boolean))),
-    semanticKeywords: Array.from(new Set(data.semanticKeywords.map((k) => sanitizePlainText(k, 90)).filter(Boolean))),
-    searchIntent: sanitizePlainText(data.searchIntent, 120),
-    entities: Array.from(new Set(data.entities.map((e) => sanitizePlainText(e, 90)).filter(Boolean))),
-    userQuestions: data.userQuestions.map((q) => sanitizePlainText(q, 200)).filter(Boolean),
-    intentGaps: data.intentGaps.map((g) => sanitizePlainText(g, 200)).filter(Boolean),
-    shortDescription: sanitizePlainText(data.shortDescription, 360),
+    seoTitle: truncateAtWord(sanitizePlainText(data.seoTitle, 240), 115),
+    metaDescription: truncateAtWord(sanitizePlainText(data.metaDescription, 400), 240),
+    focusKeyword: truncateAtWord(sanitizePlainText(data.focusKeyword, 180), 100),
+    secondaryKeywords: Array.from(
+      new Set(data.secondaryKeywords.map((k) => truncateAtWord(sanitizePlainText(k, 160), 90)).filter(Boolean)),
+    ).slice(0, 10),
+    longTailKeywords: Array.from(
+      new Set(data.longTailKeywords.map((k) => truncateAtWord(sanitizePlainText(k, 200), 120)).filter(Boolean)),
+    ).slice(0, 10),
+    semanticKeywords: Array.from(
+      new Set(data.semanticKeywords.map((k) => truncateAtWord(sanitizePlainText(k, 160), 90)).filter(Boolean)),
+    ).slice(0, 12),
+    searchIntent: truncateAtWord(sanitizePlainText(data.searchIntent, 200), 98),
+    entities: Array.from(
+      new Set(data.entities.map((e) => truncateAtWord(sanitizePlainText(e, 160), 90)).filter(Boolean)),
+    ).slice(0, 15),
+    userQuestions: data.userQuestions.map((q) => truncateAtWord(sanitizePlainText(q, 300), 200)).filter(Boolean).slice(0, 8),
+    intentGaps: data.intentGaps.map((g) => truncateAtWord(sanitizePlainText(g, 300), 200)).filter(Boolean).slice(0, 8),
+    shortDescription: truncateAtWord(sanitizePlainText(data.shortDescription, 600), 360),
     descriptionHtml: sanitizeSeoHtml(data.descriptionHtml),
     shouldRewriteDescription: Boolean(data.shouldRewriteDescription),
-    descriptionRewriteReason: sanitizePlainText(data.descriptionRewriteReason, 350),
+    descriptionRewriteReason: truncateAtWord(sanitizePlainText(data.descriptionRewriteReason, 500), 350),
     imageAltTexts: normalizedAlts,
-    faqs: data.faqs.map((f) => ({
-      question: sanitizePlainText(f.question, 200),
-      answer: sanitizePlainText(f.answer, 550),
-    })),
+    faqs: data.faqs
+      .map((f) => ({
+        question: truncateAtWord(sanitizePlainText(f.question, 300), 200),
+        answer: truncateAtWord(sanitizePlainText(f.answer, 800), 550),
+      }))
+      .slice(0, 6),
     internalLinks: verifiedLinks,
-    editorialNotes: sanitizePlainText(data.editorialNotes, 500),
+    editorialNotes: truncateAtWord(sanitizePlainText(data.editorialNotes, 800), 500),
   }
 
   return { payload: sanitizedPayload, modelUsed: modelToUse }

@@ -2,6 +2,7 @@ import { sql } from "@/lib/db"
 import { ensureSeoSchema, getInMemorySeoStore, getSeoSettings, hasDatabaseUrl, safeJsonParse } from "./db"
 import { fetchGa4ProductMetrics } from "./ga4"
 import { fetchGscProductData } from "./gsc"
+import { executeWithDiagnostics, SEO_FIELD_LIMITS } from "./validation"
 import type { CategorySeoSnapshot, KeywordResearchData, ProductSeoSnapshot } from "./types"
 
 export interface CatalogLinkContext {
@@ -338,39 +339,61 @@ export async function getCachedResearch(productId: string): Promise<KeywordResea
 
 export async function saveKeywordResearch(data: KeywordResearchData): Promise<void> {
   await ensureSeoSchema()
-  if (!hasDatabaseUrl) {
-    getInMemorySeoStore().research[data.productId] = data
-    return
-  }
+  const checks = [
+    {
+      field: "focusKeyword",
+      column: "focus_keyword",
+      value: data.focusKeyword,
+      maxLength: SEO_FIELD_LIMITS.focusKeyword,
+    },
+    {
+      field: "searchIntent",
+      column: "search_intent",
+      value: data.searchIntent,
+      maxLength: SEO_FIELD_LIMITS.searchIntent,
+    },
+  ]
 
-  await sql`
-    INSERT INTO seo_keyword_research (
-      product_id, focus_keyword, secondary_keywords, long_tail_keywords, semantic_keywords,
-      search_intent, entities, user_questions, intent_gaps,
-      gsc_data, ga4_data, autocomplete_suggestions, data_sources, insufficient_gsc_data,
-      serp_status, serp_note, competitor_insights, market_opportunity_notes, expires_at
-    ) VALUES (
-      ${data.productId},
-      ${data.focusKeyword},
-      ${JSON.stringify(data.secondaryKeywords)}::jsonb,
-      ${JSON.stringify(data.longTailKeywords)}::jsonb,
-      ${JSON.stringify(data.semanticKeywords)}::jsonb,
-      ${data.searchIntent},
-      ${JSON.stringify(data.entities)}::jsonb,
-      ${JSON.stringify(data.userQuestions)}::jsonb,
-      ${JSON.stringify(data.intentGaps)}::jsonb,
-      ${JSON.stringify(data.gscData)}::jsonb,
-      ${JSON.stringify(data.ga4Data)}::jsonb,
-      ${JSON.stringify(data.autocompleteSuggestions)}::jsonb,
-      ${JSON.stringify(data.dataSources)}::jsonb,
-      ${data.insufficientGscData},
-      ${data.serpStatus},
-      ${data.serpNote},
-      ${JSON.stringify(data.competitorInsights || [])}::jsonb,
-      ${JSON.stringify(data.marketOpportunityNotes || [])}::jsonb,
-      ${data.expiresAt}
-    )
-  `
+  await executeWithDiagnostics(
+    "seo_keyword_research",
+    checks,
+    async () => {
+      if (!hasDatabaseUrl) {
+        getInMemorySeoStore().research[data.productId] = data
+        return
+      }
+
+      await sql`
+        INSERT INTO seo_keyword_research (
+          product_id, focus_keyword, secondary_keywords, long_tail_keywords, semantic_keywords,
+          search_intent, entities, user_questions, intent_gaps,
+          gsc_data, ga4_data, autocomplete_suggestions, data_sources, insufficient_gsc_data,
+          serp_status, serp_note, competitor_insights, market_opportunity_notes, expires_at
+        ) VALUES (
+          ${data.productId},
+          ${data.focusKeyword},
+          ${JSON.stringify(data.secondaryKeywords)}::jsonb,
+          ${JSON.stringify(data.longTailKeywords)}::jsonb,
+          ${JSON.stringify(data.semanticKeywords)}::jsonb,
+          ${data.searchIntent},
+          ${JSON.stringify(data.entities)}::jsonb,
+          ${JSON.stringify(data.userQuestions)}::jsonb,
+          ${JSON.stringify(data.intentGaps)}::jsonb,
+          ${JSON.stringify(data.gscData)}::jsonb,
+          ${JSON.stringify(data.ga4Data)}::jsonb,
+          ${JSON.stringify(data.autocompleteSuggestions)}::jsonb,
+          ${JSON.stringify(data.dataSources)}::jsonb,
+          ${data.insufficientGscData},
+          ${data.serpStatus},
+          ${data.serpNote},
+          ${JSON.stringify(data.competitorInsights || [])}::jsonb,
+          ${JSON.stringify(data.marketOpportunityNotes || [])}::jsonb,
+          ${data.expiresAt}
+        )
+      `
+    },
+    hasDatabaseUrl,
+  )
 }
 
 export async function gatherProductResearchWithMeta(

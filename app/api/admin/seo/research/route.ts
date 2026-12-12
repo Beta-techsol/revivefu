@@ -5,6 +5,7 @@ import { getEligibleTargetProducts, isProductEligibleForTargetCategories } from 
 import { getSeoSettings } from "@/lib/seo/db"
 import { gatherProductResearch, getCachedResearch } from "@/lib/seo/keyword-research"
 import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
+import { extractSeoErrorDetails, SeoPersistenceValidationError } from "@/lib/seo/validation"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -77,9 +78,11 @@ export async function GET(request: NextRequest) {
       { headers: noStoreHeaders },
     )
   } catch (err) {
+    const errorDetails = extractSeoErrorDetails(err)
+    const msg = err instanceof SeoPersistenceValidationError ? err.message : redactErrorMessage(err)
     return NextResponse.json(
-      { success: false, error: redactErrorMessage(err) },
-      { status: 500, headers: noStoreHeaders },
+      { success: false, error: msg, errorDetails },
+      { status: err instanceof SeoPersistenceValidationError ? err.statusCode : 500, headers: noStoreHeaders },
     )
   }
 }
@@ -129,9 +132,11 @@ export async function POST(request: NextRequest) {
       { headers: noStoreHeaders },
     )
   } catch (err) {
+    const errorDetails = extractSeoErrorDetails(err)
+    const msg = err instanceof SeoPersistenceValidationError ? err.message : redactErrorMessage(err)
     return NextResponse.json(
-      { success: false, error: redactErrorMessage(err) },
-      { status: 500, headers: noStoreHeaders },
+      { success: false, error: msg, errorDetails },
+      { status: err instanceof SeoPersistenceValidationError ? err.statusCode : 500, headers: noStoreHeaders },
     )
   }
 }

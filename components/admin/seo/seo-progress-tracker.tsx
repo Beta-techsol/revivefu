@@ -184,6 +184,9 @@ function getFailureGuidance(errorCode: string | null, failedStage: SeoStageKey |
       return "The browser lost connection or timed out waiting for the response. Click Check Live Status first to confirm whether the server finished before retrying."
     case "NO_ELIGIBLE_PRODUCTS":
       return "No active Office Furniture products matched the optimization queue criteria."
+    case "SEO_FIELD_LENGTH_EXCEEDED":
+    case "DB_VALUE_TOO_LONG":
+      return "A field exceeded its database or validation limit. Review the diagnostic details below and either widen the column or shorten the field before retrying."
     default:
       return failedStage
         ? `Optimization stopped at stage "${failedStage.replace(/_/g, " ")}" before saving any changes. Today's daily slot remains available.`
@@ -373,9 +376,40 @@ export default function SeoProgressTracker({
               {progress.stages.find((s) => s.key === progress.failedStage)?.stepNumber || "—"}:{" "}
               {progress.stages.find((s) => s.key === progress.failedStage)?.label || "Processing"}
             </AlertTitle>
-            <AlertDescription className="text-xs space-y-1 mt-1">
+            <AlertDescription className="text-xs space-y-2 mt-1">
               <p className="font-medium">{progress.errorMessage}</p>
-              <p className="opacity-90">{getFailureGuidance(progress.errorCode, progress.failedStage)}</p>
+              {progress.errorDetails ? (
+                <div className="rounded-md bg-white/80 border border-red-200 p-2.5 text-red-950 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                  <div>
+                    <span className="font-semibold">Failed field:</span>{" "}
+                    <span className="font-mono">{progress.errorDetails.field}</span>
+                    {progress.errorDetails.column && (
+                      <span className="text-red-700 font-mono"> ({progress.errorDetails.column})</span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="font-semibold">Database table:</span>{" "}
+                    <span className="font-mono">{progress.errorDetails.table}</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold">Maximum allowed length:</span>{" "}
+                    <span className="tabular-nums">
+                      {progress.errorDetails.maxLength !== null ? `${progress.errorDetails.maxLength} chars` : "Unknown"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="font-semibold">Actual received length:</span>{" "}
+                    <span className="tabular-nums">
+                      {progress.errorDetails.actualLength !== null ? `${progress.errorDetails.actualLength} chars` : "Unknown"}
+                    </span>
+                  </div>
+                  <div className="sm:col-span-2 pt-0.5">
+                    <span className="font-semibold">Suggested action:</span> {progress.errorDetails.suggestedAction}
+                  </div>
+                </div>
+              ) : (
+                <p className="opacity-90">{getFailureGuidance(progress.errorCode, progress.failedStage)}</p>
+              )}
             </AlertDescription>
           </Alert>
         )}

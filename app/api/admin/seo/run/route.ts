@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { unstable_noStore as noStore } from "next/cache"
 import { runDailySeoOptimization, SeoRunExecutionError } from "@/lib/seo/engine"
 import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
+import { extractSeoErrorDetails, SeoPersistenceValidationError } from "@/lib/seo/validation"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -43,13 +44,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, ...result }, { status: statusCode, headers: noStoreHeaders })
   } catch (err) {
     if (err instanceof SeoRunExecutionError) {
-      const msg = redactErrorMessage(err)
+      const msg = err.errorDetails ? err.message : redactErrorMessage(err)
       console.error("Daily SEO run error:", err.errorCode, msg)
       return NextResponse.json(
         {
           success: false,
           error: msg,
           errorCode: err.errorCode,
+          errorDetails: err.errorDetails || extractSeoErrorDetails(err),
           failedStage: err.failedStage,
           safeToRetry: err.safeToRetry,
           progressState: err.progressState,
@@ -58,17 +60,19 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const msg = redactErrorMessage(err)
+    const errorDetails = extractSeoErrorDetails(err)
+    const msg = err instanceof SeoPersistenceValidationError ? err.message : redactErrorMessage(err)
     console.error("Daily SEO run error:", msg)
     return NextResponse.json(
       {
         success: false,
         error: msg,
-        errorCode: "INITIALIZATION_ERROR",
+        errorCode: err instanceof SeoPersistenceValidationError ? err.errorCode : "INITIALIZATION_ERROR",
+        errorDetails,
         failedStage: "initializing",
         safeToRetry: true,
       },
-      { status: 500, headers: noStoreHeaders },
+      { status: err instanceof SeoPersistenceValidationError ? err.statusCode : 500, headers: noStoreHeaders },
     )
   }
 }

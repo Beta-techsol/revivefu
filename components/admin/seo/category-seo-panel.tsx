@@ -17,7 +17,13 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { sanitizeSeoHtmlSafe } from "@/lib/seo/html-sanitizer"
-import type { ActivationMode, CategorySeoRunRecord, CategorySeoSnapshot, SeoQualityScore } from "@/lib/seo/types"
+import type {
+  ActivationMode,
+  CategorySeoRunRecord,
+  CategorySeoSnapshot,
+  SeoErrorDetails,
+  SeoQualityScore,
+} from "@/lib/seo/types"
 
 type EnrichedCategory = CategorySeoSnapshot & {
   seoScore: number
@@ -28,7 +34,7 @@ type EnrichedCategory = CategorySeoSnapshot & {
 
 interface CategorySeoPanelProps {
   onSuccess: (msg: string) => void
-  onError: (msg: string) => void
+  onError: (msg: string, details?: SeoErrorDetails | null) => void
 }
 
 export default function CategorySeoPanel({ onSuccess, onError }: CategorySeoPanelProps) {
@@ -51,7 +57,7 @@ export default function CategorySeoPanel({ onSuccess, onError }: CategorySeoPane
       const res = await fetch("/api/admin/seo/categories/overview", { credentials: "include", cache: "no-store" })
       const json = await res.json()
       if (!res.ok || !json.success) {
-        onError(json.error || "Failed to load Category SEO overview.")
+        onError(json.error || "Failed to load Category SEO overview.", json.errorDetails || null)
         return
       }
       setCategories(json.categories || [])
@@ -92,7 +98,7 @@ export default function CategorySeoPanel({ onSuccess, onError }: CategorySeoPane
       })
       const json = await res.json()
       if (!res.ok || !json.success) {
-        onError(json.error || "Failed to generate Category AI SEO.")
+        onError(json.error || "Failed to generate Category AI SEO.", json.errorDetails || null)
         return
       }
       setActiveRun(json.run)
@@ -135,7 +141,7 @@ export default function CategorySeoPanel({ onSuccess, onError }: CategorySeoPane
       })
       const json = await res.json()
       if (!res.ok || !json.success) {
-        onError(json.error || `Failed to ${action} category SEO run.`)
+        onError(json.error || `Failed to ${action} category SEO run.`, json.errorDetails || null)
         return
       }
       onSuccess(json.message || `Category SEO ${action}d.`)

@@ -45,6 +45,7 @@ export async function GET(request: NextRequest) {
               scoreBefore: run.scoreBefore,
               scoreAfter: run.scoreAfter,
               errorMessage: run.errorMessage,
+              errorDetails: run.progressState?.errorDetails || null,
               startedAt: run.startedAt,
               completedAt: run.completedAt,
               hasDraftPayload: Boolean(run.generatedPayload),

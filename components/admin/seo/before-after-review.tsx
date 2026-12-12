@@ -436,7 +436,7 @@ export default function BeforeAfterReview({
                 </span>
               </div>
               {editMode ? (
-                <Input value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} className="mt-1.5" maxLength={120} />
+                <Input value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} className="mt-1.5" />
               ) : (
                 <div className="mt-1.5 p-3 rounded-md border border-emerald-200 bg-emerald-50/40 text-sm text-gray-900 font-medium min-h-[46px]">
                   {after.seoTitle}
@@ -474,7 +474,6 @@ export default function BeforeAfterReview({
                   onChange={(e) => setMetaDescription(e.target.value)}
                   rows={3}
                   className="mt-1.5"
-                  maxLength={240}
                 />
               ) : (
                 <div className="mt-1.5 p-3 rounded-md border border-emerald-200 bg-emerald-50/40 text-sm text-gray-900 min-h-[76px]">

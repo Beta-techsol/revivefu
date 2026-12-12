@@ -3,6 +3,7 @@ import { unstable_noStore as noStore } from "next/cache"
 import { z } from "zod"
 import { approveCategorySeoRun } from "@/lib/seo/category-engine"
 import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
+import { extractSeoErrorDetails, SeoPersistenceValidationError } from "@/lib/seo/validation"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -73,9 +74,11 @@ export async function POST(request: NextRequest) {
       { headers: noStoreHeaders },
     )
   } catch (err) {
+    const errorDetails = extractSeoErrorDetails(err)
+    const msg = err instanceof SeoPersistenceValidationError ? err.message : redactErrorMessage(err)
     return NextResponse.json(
-      { success: false, error: redactErrorMessage(err) },
-      { status: 400, headers: noStoreHeaders },
+      { success: false, error: msg, errorDetails },
+      { status: err instanceof SeoPersistenceValidationError ? err.statusCode : 400, headers: noStoreHeaders },
     )
   }
 }

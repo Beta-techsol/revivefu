@@ -25,7 +25,13 @@ import KeywordResearchPanel from "@/components/admin/seo/keyword-research-panel"
 import SeoOverviewPanel, { type OverviewData } from "@/components/admin/seo/seo-overview-panel"
 import SeoProgressTracker from "@/components/admin/seo/seo-progress-tracker"
 import TechnicalAuditPanel from "@/components/admin/seo/technical-audit-panel"
-import type { ActivationMode, OptimizationHistoryRecord, RunProgressState, SeoStageKey } from "@/lib/seo/types"
+import type {
+  ActivationMode,
+  OptimizationHistoryRecord,
+  RunProgressState,
+  SeoErrorDetails,
+  SeoStageKey,
+} from "@/lib/seo/types"
 
 const STAGE_TEMPLATE: Array<{ key: SeoStageKey; stepNumber: number; label: string }> = [
   { key: "initializing", stepNumber: 1, label: "Initializing SEO Engine" },
@@ -49,6 +55,7 @@ function createClientBootstrapProgress(geminiModel: string): RunProgressState {
     failedStage: null,
     errorCode: null,
     errorMessage: null,
+    errorDetails: null,
     safeToRetry: true,
     stages: STAGE_TEMPLATE.map((def, idx) => ({
       key: def.key,
@@ -86,6 +93,7 @@ function buildClientFailureFallback(
   errorMessage: string,
   failedStage: SeoStageKey = "initializing",
   safeToRetry = true,
+  errorDetails: SeoErrorDetails | null = null,
 ): RunProgressState {
   const base: RunProgressState = prev
     ? JSON.parse(JSON.stringify(prev))
@@ -97,6 +105,7 @@ function buildClientFailureFallback(
   base.failedStage = active
   base.errorCode = errorCode
   base.errorMessage = errorMessage
+  base.errorDetails = errorDetails
   base.safeToRetry = safeToRetry
   base.completedAt = now
   base.updatedAt = now
@@ -130,6 +139,7 @@ export default function AdminSeoPage() {
   const [restoringId, setRestoringId] = useState<string | null>(null)
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null)
   const [bannerError, setBannerError] = useState<string | null>(null)
+  const [bannerErrorDetails, setBannerErrorDetails] = useState<SeoErrorDetails | null>(null)
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const pollingInFlightRef = useRef(false)
@@ -140,6 +150,7 @@ export default function AdminSeoPage() {
   const clearBanners = () => {
     setBannerSuccess(null)
     setBannerError(null)
+    setBannerErrorDetails(null)
   }
 
   const stopPolling = useCallback(() => {
@@ -258,6 +269,7 @@ export default function AdminSeoPage() {
         setRunningDaily(false)
         autoSwitchOnFinishRef.current = false
         setBannerError(run.errorMessage || "SEO run failed.")
+        setBannerErrorDetails(run.errorDetails || run.progressState?.errorDetails || null)
         await loadDashboardData({ skipProgressAttach: true })
       }
 
@@ -365,9 +377,14 @@ export default function AdminSeoPage() {
         setRunningDaily(false)
         autoSwitchOnFinishRef.current = false
         const errMsg = json.error || "Failed to run daily SEO optimization."
+        const details: SeoErrorDetails | null = json.errorDetails || json.progressState?.errorDetails || null
         setBannerError(errMsg)
+        setBannerErrorDetails(details)
         if (json.progressState) {
-          setLiveProgress(json.progressState)
+          setLiveProgress({
+            ...json.progressState,
+            errorDetails: json.progressState.errorDetails || details,
+          })
         } else {
           setLiveProgress((prev) =>
             buildClientFailureFallback(
@@ -377,6 +394,7 @@ export default function AdminSeoPage() {
               errMsg,
               json.failedStage || "initializing",
               json.safeToRetry !== false,
+              details,
             ),
           )
         }
@@ -453,6 +471,7 @@ export default function AdminSeoPage() {
       const json = await res.json()
       if (!res.ok || !json.success) {
         setBannerError(json.error || "Failed to approve and save SEO updates.")
+        setBannerErrorDetails(json.errorDetails || null)
         return
       }
       setBannerSuccess(json.message || "Approved and saved SEO improvements to database.")
@@ -509,6 +528,7 @@ export default function AdminSeoPage() {
       const json = await res.json()
       if (!res.ok || !json.success) {
         setBannerError(json.error || "Failed to regenerate SEO proposal.")
+        setBannerErrorDetails(json.errorDetails || null)
         return
       }
       setBannerSuccess(json.message || "Generated a fresh SEO proposal.")
@@ -533,6 +553,7 @@ export default function AdminSeoPage() {
       const json = await res.json()
       if (!res.ok || !json.success) {
         setBannerError(json.error || "Failed to restore previous SEO values.")
+        setBannerErrorDetails(json.errorDetails || null)
         return
       }
       setBannerSuccess(json.message || "Previous SEO values restored.")
@@ -597,7 +618,39 @@ export default function AdminSeoPage() {
       {bannerError && !hideOverviewFailedBanner && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
-          <AlertDescription>{bannerError}</AlertDescription>
+          <AlertDescription className="space-y-2">
+            <p className="font-medium">{bannerError}</p>
+            {bannerErrorDetails && (
+              <div className="rounded-md bg-white/80 border border-red-200 p-2.5 text-xs text-red-950 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                <div>
+                  <span className="font-semibold">Failed field:</span>{" "}
+                  <span className="font-mono">{bannerErrorDetails.field}</span>
+                  {bannerErrorDetails.column && (
+                    <span className="text-red-700 font-mono"> ({bannerErrorDetails.column})</span>
+                  )}
+                </div>
+                <div>
+                  <span className="font-semibold">Database table:</span>{" "}
+                  <span className="font-mono">{bannerErrorDetails.table}</span>
+                </div>
+                <div>
+                  <span className="font-semibold">Maximum allowed length:</span>{" "}
+                  <span className="tabular-nums">
+                    {bannerErrorDetails.maxLength !== null ? `${bannerErrorDetails.maxLength} chars` : "Unknown"}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-semibold">Actual received length:</span>{" "}
+                  <span className="tabular-nums">
+                    {bannerErrorDetails.actualLength !== null ? `${bannerErrorDetails.actualLength} chars` : "Unknown"}
+                  </span>
+                </div>
+                <div className="sm:col-span-2 pt-0.5">
+                  <span className="font-semibold">Suggested action:</span> {bannerErrorDetails.suggestedAction}
+                </div>
+              </div>
+            )}
+          </AlertDescription>
         </Alert>
       )}
 
@@ -684,11 +737,13 @@ export default function AdminSeoPage() {
           <CategorySeoPanel
             onSuccess={(msg) => {
               setBannerError(null)
+              setBannerErrorDetails(null)
               setBannerSuccess(msg)
             }}
-            onError={(msg) => {
+            onError={(msg, details) => {
               setBannerSuccess(null)
               setBannerError(msg)
+              setBannerErrorDetails(details || null)
             }}
           />
         </TabsContent>

@@ -17,6 +17,12 @@ import { fetchCatalogLinkContext, gatherProductResearchWithMeta } from "./keywor
 import { scoreGeneratedPayload, scoreSnapshot } from "./scoring"
 import { redactErrorMessage, sanitizeInternalPath, sanitizePlainText, sanitizeSeoHtml } from "./security"
 import { runTechnicalSeoAudit } from "./technical-audit"
+import {
+  executeWithDiagnostics,
+  extractSeoErrorDetails,
+  SEO_FIELD_LIMITS,
+  SeoPersistenceValidationError,
+} from "./validation"
 import type {
   ActivationMode,
   DailyRunRecord,
@@ -27,6 +33,7 @@ import type {
   RunProgressState,
   RunStageCheckpoint,
   RunTelemetry,
+  SeoErrorDetails,
   SeoQualityScore,
   SeoSettings,
   SeoStageKey,
@@ -39,6 +46,7 @@ export class SeoRunExecutionError extends Error {
   safeToRetry: boolean
   progressState: RunProgressState
   statusCode: number
+  errorDetails?: SeoErrorDetails | null
 
   constructor(
     message: string,
@@ -48,6 +56,7 @@ export class SeoRunExecutionError extends Error {
       safeToRetry: boolean
       progressState: RunProgressState
       statusCode?: number
+      errorDetails?: SeoErrorDetails | null
     },
   ) {
     super(message)
@@ -57,6 +66,7 @@ export class SeoRunExecutionError extends Error {
     this.safeToRetry = opts.safeToRetry
     this.progressState = opts.progressState
     this.statusCode = opts.statusCode ?? 400
+    this.errorDetails = opts.errorDetails ?? null
   }
 }
 
@@ -106,6 +116,7 @@ function createInitialProgressState(geminiModel: string, startedAtIso: string): 
     failedStage: null,
     errorCode: null,
     errorMessage: null,
+    errorDetails: null,
     safeToRetry: true,
     stages,
     telemetry,
@@ -738,17 +749,43 @@ export async function runDailySeoOptimization(params: {
           WHERE id = ${runId}
         `
       } else {
-        await sql`
-          INSERT INTO seo_daily_runs (
-            id, run_date, product_id, status, selection_reason, ai_provider, ai_model,
-            before_snapshot, current_stage, progress_state, stage_checkpoint, initiated_by, started_at
-          ) VALUES (
-            ${runId}, ${todayDate}::date, ${product.productId}, 'processing',
-            ${selectionReason}, 'google-gemini', ${settings.geminiModel},
-            ${JSON.stringify(product)}::jsonb, 'analyzing_product',
-            ${JSON.stringify(progressState)}::jsonb, '{}'::jsonb, ${params.adminEmail}, NOW()
-          )
-        `
+        await executeWithDiagnostics(
+          "seo_daily_runs",
+          [
+            {
+              field: "selectionReason",
+              column: "selection_reason",
+              value: selectionReason,
+              maxLength: SEO_FIELD_LIMITS.selectionReason,
+            },
+            {
+              field: "aiModel",
+              column: "ai_model",
+              value: settings.geminiModel,
+              maxLength: SEO_FIELD_LIMITS.aiModel,
+            },
+            {
+              field: "initiatedBy",
+              column: "initiated_by",
+              value: params.adminEmail,
+              maxLength: SEO_FIELD_LIMITS.adminIdentifier,
+            },
+          ],
+          async () => {
+            await sql`
+              INSERT INTO seo_daily_runs (
+                id, run_date, product_id, status, selection_reason, ai_provider, ai_model,
+                before_snapshot, current_stage, progress_state, stage_checkpoint, initiated_by, started_at
+              ) VALUES (
+                ${runId}, ${todayDate}::date, ${product.productId}, 'processing',
+                ${selectionReason}, 'google-gemini', ${settings.geminiModel},
+                ${JSON.stringify(product)}::jsonb, 'analyzing_product',
+                ${JSON.stringify(progressState)}::jsonb, '{}'::jsonb, ${params.adminEmail}, NOW()
+              )
+            `
+          },
+          hasDatabaseUrl,
+        )
       }
     } catch (lockErr: any) {
       if (lockErr?.code === "23505") {
@@ -1133,12 +1170,16 @@ export async function runDailySeoOptimization(params: {
       progressState,
     }
   } catch (err) {
-    const msg = redactErrorMessage(err)
+    const msg = err instanceof SeoPersistenceValidationError ? err.message : redactErrorMessage(err)
     const failedStage = progressState.currentStage || "gemini_processing"
     let errorCode = "PIPELINE_ERROR"
     let safeToRetry = true
+    const errorDetails = extractSeoErrorDetails(err)
 
-    if (err instanceof GeminiStageError) {
+    if (err instanceof SeoPersistenceValidationError) {
+      errorCode = err.errorCode
+      safeToRetry = true
+    } else if (err instanceof GeminiStageError) {
       errorCode = err.code
       safeToRetry = err.code !== "GEMINI_AUTH"
       if (err.code === "GEMINI_QUOTA_429") progressState.telemetry.geminiStatus = "quota_exceeded"
@@ -1154,6 +1195,7 @@ export async function runDailySeoOptimization(params: {
     progressState.failedStage = failedStage
     progressState.errorCode = errorCode
     progressState.errorMessage = msg
+    progressState.errorDetails = errorDetails
     progressState.safeToRetry = safeToRetry
     progressState.completedAt = failedIso
     progressState.telemetry.failedBeforeGemini = !progressState.telemetry.geminiCalled
@@ -1193,6 +1235,7 @@ export async function runDailySeoOptimization(params: {
       safeToRetry,
       progressState,
       statusCode: errorCode === "GEMINI_QUOTA_429" ? 429 : errorCode === "GEMINI_TIMEOUT" ? 504 : 400,
+      errorDetails,
     })
   }
 }
@@ -1327,29 +1370,29 @@ export async function approveAndSaveDailyRun(params: {
   const basePayload = run.generatedPayload
   const edits = params.edits || {}
 
-  const finalTitle = sanitizePlainText(edits.seoTitle ?? basePayload.seoTitle, 140)
-  const finalMetaDesc = sanitizePlainText(edits.metaDescription ?? basePayload.metaDescription, 280)
-  const finalFocusKw = sanitizePlainText(edits.focusKeyword ?? basePayload.focusKeyword, 120)
+  const finalTitle = sanitizePlainText(edits.seoTitle ?? basePayload.seoTitle, SEO_FIELD_LIMITS.seoTitle)
+  const finalMetaDesc = sanitizePlainText(edits.metaDescription ?? basePayload.metaDescription, SEO_FIELD_LIMITS.metaDescription)
+  const finalFocusKw = sanitizePlainText(edits.focusKeyword ?? basePayload.focusKeyword, SEO_FIELD_LIMITS.focusKeyword)
   const finalSecondary = (edits.secondaryKeywords ?? basePayload.secondaryKeywords)
-    .map((k) => sanitizePlainText(k, 90))
+    .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.secondaryKeywordItem))
     .filter(Boolean)
   const finalLongTail = (edits.longTailKeywords ?? basePayload.longTailKeywords)
-    .map((k) => sanitizePlainText(k, 130))
+    .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.longTailKeywordItem))
     .filter(Boolean)
   const finalSemantic = (edits.semanticKeywords ?? basePayload.semanticKeywords)
-    .map((k) => sanitizePlainText(k, 90))
+    .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.semanticKeywordItem))
     .filter(Boolean)
-  const finalSearchIntent = sanitizePlainText(edits.searchIntent ?? basePayload.searchIntent, 140)
-  const finalOgTitle = sanitizePlainText(edits.ogTitle ?? basePayload.ogTitle ?? finalTitle, 140)
-  const finalOgDesc = sanitizePlainText(edits.ogDescription ?? basePayload.ogDescription ?? finalMetaDesc, 280)
-  const finalTwTitle = sanitizePlainText(edits.twitterTitle ?? basePayload.twitterTitle ?? finalOgTitle, 140)
-  const finalTwDesc = sanitizePlainText(edits.twitterDescription ?? basePayload.twitterDescription ?? finalOgDesc, 280)
+  const finalSearchIntent = sanitizePlainText(edits.searchIntent ?? basePayload.searchIntent, SEO_FIELD_LIMITS.searchIntent)
+  const finalOgTitle = sanitizePlainText(edits.ogTitle ?? basePayload.ogTitle ?? finalTitle, SEO_FIELD_LIMITS.ogTitle)
+  const finalOgDesc = sanitizePlainText(edits.ogDescription ?? basePayload.ogDescription ?? finalMetaDesc, SEO_FIELD_LIMITS.ogDescription)
+  const finalTwTitle = sanitizePlainText(edits.twitterTitle ?? basePayload.twitterTitle ?? finalOgTitle, SEO_FIELD_LIMITS.twitterTitle)
+  const finalTwDesc = sanitizePlainText(edits.twitterDescription ?? basePayload.twitterDescription ?? finalOgDesc, SEO_FIELD_LIMITS.twitterDescription)
   const finalRobotsIndex = edits.robotsIndex !== undefined ? Boolean(edits.robotsIndex) : basePayload.robotsIndex !== false
   const finalRobotsFollow = edits.robotsFollow !== undefined ? Boolean(edits.robotsFollow) : basePayload.robotsFollow !== false
   const finalRelatedTerms = (edits.relatedSearchTerms ?? basePayload.relatedSearchTerms ?? basePayload.userQuestions)
-    .map((t) => sanitizePlainText(t, 160))
+    .map((t) => sanitizePlainText(t, SEO_FIELD_LIMITS.relatedSearchTermItem))
     .filter(Boolean)
-  const finalShortDesc = sanitizePlainText(edits.shortDescription ?? basePayload.shortDescription, 750)
+  const finalShortDesc = sanitizePlainText(edits.shortDescription ?? basePayload.shortDescription, SEO_FIELD_LIMITS.shortDescription)
   const shouldApplyDesc = edits.applyDescription ?? basePayload.shouldRewriteDescription
   const finalDescription = shouldApplyDesc
     ? sanitizeSeoHtml(edits.descriptionHtml ?? basePayload.descriptionHtml) || run.beforeSnapshot.description
@@ -1360,16 +1403,16 @@ export async function approveAndSaveDailyRun(params: {
     const matched = altSource.find((a) => a.imageUrl === imgUrl) || altSource[idx]
     return {
       imageUrl: imgUrl,
-      altText: sanitizePlainText(matched?.altText, 160) || `${run!.beforeSnapshot.name} - View ${idx + 1}`,
-      title: sanitizePlainText(matched?.title, 120) || `${run!.beforeSnapshot.name} Image ${idx + 1}`,
-      description: sanitizePlainText(matched?.description, 240) || "",
+      altText: sanitizePlainText(matched?.altText, SEO_FIELD_LIMITS.imageAltText) || `${run!.beforeSnapshot.name} - View ${idx + 1}`,
+      title: sanitizePlainText(matched?.title, SEO_FIELD_LIMITS.imageTitle) || `${run!.beforeSnapshot.name} Image ${idx + 1}`,
+      description: sanitizePlainText(matched?.description, SEO_FIELD_LIMITS.imageDescription) || "",
     }
   })
 
   const finalFaqs = (Array.isArray(edits.faqs) ? edits.faqs : basePayload.faqs)
     .map((f) => ({
-      question: sanitizePlainText(f.question, 220),
-      answer: sanitizePlainText(f.answer, 650),
+      question: sanitizePlainText(f.question, SEO_FIELD_LIMITS.faqQuestion),
+      answer: sanitizePlainText(f.answer, SEO_FIELD_LIMITS.faqAnswer),
     }))
     .filter((f) => f.question && f.answer)
 
@@ -1448,101 +1491,153 @@ export async function approveAndSaveDailyRun(params: {
     }
     const postAudit = runTechnicalSeoAudit(updatedSnapshotForAudit)
 
-    await sql`
-      INSERT INTO seo_metadata (
-        product_id, seo_title, meta_description, focus_keyword,
-        secondary_keywords, long_tail_keywords, semantic_keywords,
-        short_description, optimized_description, image_alt_texts, faqs,
-        canonical_url, search_intent, og_title, og_description, og_image,
-        twitter_title, twitter_description, twitter_image, robots_index, robots_follow,
-        related_search_terms, seo_score, score_breakdown, technical_audit,
-        last_run_id, last_model, last_optimized_at, approved_by, updated_at
-      ) VALUES (
-        ${run.productId}, ${finalTitle}, ${finalMetaDesc}, ${finalFocusKw},
-        ${JSON.stringify(finalSecondary)}::jsonb, ${JSON.stringify(finalLongTail)}::jsonb, ${JSON.stringify(finalSemantic)}::jsonb,
-        ${finalShortDesc}, ${finalDescription}, ${JSON.stringify(finalImageAlts)}::jsonb, ${JSON.stringify(finalFaqs)}::jsonb,
-        ${canonicalUrl}, ${finalSearchIntent}, ${finalOgTitle}, ${finalOgDesc}, ${run.beforeSnapshot.images[0] || ""},
-        ${finalTwTitle}, ${finalTwDesc}, ${run.beforeSnapshot.images[0] || ""}, ${finalRobotsIndex}, ${finalRobotsFollow},
-        ${JSON.stringify(finalRelatedTerms)}::jsonb, ${finalScoreAfter.total}, ${JSON.stringify(finalScoreAfter)}::jsonb, ${JSON.stringify(postAudit)}::jsonb,
-        ${run.id}, ${run.aiModel}, NOW(), ${params.adminEmail}, NOW()
-      )
-      ON CONFLICT (product_id) DO UPDATE SET
-        seo_title = EXCLUDED.seo_title,
-        meta_description = EXCLUDED.meta_description,
-        focus_keyword = EXCLUDED.focus_keyword,
-        secondary_keywords = EXCLUDED.secondary_keywords,
-        long_tail_keywords = EXCLUDED.long_tail_keywords,
-        semantic_keywords = EXCLUDED.semantic_keywords,
-        short_description = EXCLUDED.short_description,
-        optimized_description = EXCLUDED.optimized_description,
-        image_alt_texts = EXCLUDED.image_alt_texts,
-        faqs = EXCLUDED.faqs,
-        canonical_url = EXCLUDED.canonical_url,
-        search_intent = EXCLUDED.search_intent,
-        og_title = EXCLUDED.og_title,
-        og_description = EXCLUDED.og_description,
-        og_image = EXCLUDED.og_image,
-        twitter_title = EXCLUDED.twitter_title,
-        twitter_description = EXCLUDED.twitter_description,
-        twitter_image = EXCLUDED.twitter_image,
-        robots_index = EXCLUDED.robots_index,
-        robots_follow = EXCLUDED.robots_follow,
-        related_search_terms = EXCLUDED.related_search_terms,
-        seo_score = EXCLUDED.seo_score,
-        score_breakdown = EXCLUDED.score_breakdown,
-        technical_audit = EXCLUDED.technical_audit,
-        last_run_id = EXCLUDED.last_run_id,
-        last_model = EXCLUDED.last_model,
-        last_optimized_at = NOW(),
-        approved_by = EXCLUDED.approved_by,
-        updated_at = NOW()
-    `
+    await executeWithDiagnostics(
+      "seo_metadata",
+      [
+        { field: "seoTitle", column: "seo_title", value: finalTitle, maxLength: SEO_FIELD_LIMITS.seoTitle },
+        { field: "metaDescription", column: "meta_description", value: finalMetaDesc, maxLength: SEO_FIELD_LIMITS.metaDescription },
+        { field: "focusKeyword", column: "focus_keyword", value: finalFocusKw, maxLength: SEO_FIELD_LIMITS.focusKeyword },
+        { field: "shortDescription", column: "short_description", value: finalShortDesc, maxLength: SEO_FIELD_LIMITS.shortDescription },
+        { field: "canonicalUrl", column: "canonical_url", value: canonicalUrl, maxLength: SEO_FIELD_LIMITS.canonicalUrl },
+        { field: "searchIntent", column: "search_intent", value: finalSearchIntent, maxLength: SEO_FIELD_LIMITS.searchIntent },
+        { field: "ogTitle", column: "og_title", value: finalOgTitle, maxLength: SEO_FIELD_LIMITS.ogTitle },
+        { field: "ogDescription", column: "og_description", value: finalOgDesc, maxLength: SEO_FIELD_LIMITS.ogDescription },
+        { field: "twitterTitle", column: "twitter_title", value: finalTwTitle, maxLength: SEO_FIELD_LIMITS.twitterTitle },
+        { field: "twitterDescription", column: "twitter_description", value: finalTwDesc, maxLength: SEO_FIELD_LIMITS.twitterDescription },
+        { field: "aiModel", column: "last_model", value: run.aiModel, maxLength: SEO_FIELD_LIMITS.aiModel },
+        { field: "approvedBy", column: "approved_by", value: params.adminEmail, maxLength: SEO_FIELD_LIMITS.adminIdentifier },
+      ],
+      async () => {
+        await sql`
+          INSERT INTO seo_metadata (
+            product_id, seo_title, meta_description, focus_keyword,
+            secondary_keywords, long_tail_keywords, semantic_keywords,
+            short_description, optimized_description, image_alt_texts, faqs,
+            canonical_url, search_intent, og_title, og_description, og_image,
+            twitter_title, twitter_description, twitter_image, robots_index, robots_follow,
+            related_search_terms, seo_score, score_breakdown, technical_audit,
+            last_run_id, last_model, last_optimized_at, approved_by, updated_at
+          ) VALUES (
+            ${run!.productId}, ${finalTitle}, ${finalMetaDesc}, ${finalFocusKw},
+            ${JSON.stringify(finalSecondary)}::jsonb, ${JSON.stringify(finalLongTail)}::jsonb, ${JSON.stringify(finalSemantic)}::jsonb,
+            ${finalShortDesc}, ${finalDescription}, ${JSON.stringify(finalImageAlts)}::jsonb, ${JSON.stringify(finalFaqs)}::jsonb,
+            ${canonicalUrl}, ${finalSearchIntent}, ${finalOgTitle}, ${finalOgDesc}, ${run!.beforeSnapshot.images[0] || ""},
+            ${finalTwTitle}, ${finalTwDesc}, ${run!.beforeSnapshot.images[0] || ""}, ${finalRobotsIndex}, ${finalRobotsFollow},
+            ${JSON.stringify(finalRelatedTerms)}::jsonb, ${finalScoreAfter.total}, ${JSON.stringify(finalScoreAfter)}::jsonb, ${JSON.stringify(postAudit)}::jsonb,
+            ${run!.id}, ${run!.aiModel}, NOW(), ${params.adminEmail}, NOW()
+          )
+          ON CONFLICT (product_id) DO UPDATE SET
+            seo_title = EXCLUDED.seo_title,
+            meta_description = EXCLUDED.meta_description,
+            focus_keyword = EXCLUDED.focus_keyword,
+            secondary_keywords = EXCLUDED.secondary_keywords,
+            long_tail_keywords = EXCLUDED.long_tail_keywords,
+            semantic_keywords = EXCLUDED.semantic_keywords,
+            short_description = EXCLUDED.short_description,
+            optimized_description = EXCLUDED.optimized_description,
+            image_alt_texts = EXCLUDED.image_alt_texts,
+            faqs = EXCLUDED.faqs,
+            canonical_url = EXCLUDED.canonical_url,
+            search_intent = EXCLUDED.search_intent,
+            og_title = EXCLUDED.og_title,
+            og_description = EXCLUDED.og_description,
+            og_image = EXCLUDED.og_image,
+            twitter_title = EXCLUDED.twitter_title,
+            twitter_description = EXCLUDED.twitter_description,
+            twitter_image = EXCLUDED.twitter_image,
+            robots_index = EXCLUDED.robots_index,
+            robots_follow = EXCLUDED.robots_follow,
+            related_search_terms = EXCLUDED.related_search_terms,
+            seo_score = EXCLUDED.seo_score,
+            score_breakdown = EXCLUDED.score_breakdown,
+            technical_audit = EXCLUDED.technical_audit,
+            last_run_id = EXCLUDED.last_run_id,
+            last_model = EXCLUDED.last_model,
+            last_optimized_at = NOW(),
+            approved_by = EXCLUDED.approved_by,
+            updated_at = NOW()
+        `
+      },
+      hasDatabaseUrl,
+    )
 
     await sql`DELETE FROM seo_internal_links WHERE product_id = ${run.productId}`
     for (const lnk of basePayload.internalLinks) {
       const cleanUrl = sanitizeInternalPath(lnk.targetUrl)
       if (!cleanUrl) continue
-      await sql`
-        INSERT INTO seo_internal_links (
-          product_id, run_id, target_type, target_id, target_title, target_url, anchor_text, relevance_reason, is_approved
-        ) VALUES (
-          ${run.productId}, ${run.id}, ${lnk.targetType}, ${lnk.targetId},
-          ${lnk.targetTitle}, ${cleanUrl}, ${lnk.anchorText}, ${lnk.relevanceReason}, true
-        )
-      `
+      await executeWithDiagnostics(
+        "seo_internal_links",
+        [
+          { field: "targetId", column: "target_id", value: lnk.targetId, maxLength: SEO_FIELD_LIMITS.targetId },
+          { field: "targetTitle", column: "target_title", value: lnk.targetTitle, maxLength: SEO_FIELD_LIMITS.targetTitle },
+          { field: "targetUrl", column: "target_url", value: cleanUrl, maxLength: SEO_FIELD_LIMITS.targetUrl },
+          { field: "anchorText", column: "anchor_text", value: lnk.anchorText, maxLength: SEO_FIELD_LIMITS.anchorText },
+          { field: "relevanceReason", column: "relevance_reason", value: lnk.relevanceReason, maxLength: SEO_FIELD_LIMITS.relevanceReason },
+        ],
+        async () => {
+          await sql`
+            INSERT INTO seo_internal_links (
+              product_id, run_id, target_type, target_id, target_title, target_url, anchor_text, relevance_reason, is_approved
+            ) VALUES (
+              ${run!.productId}, ${run!.id}, ${lnk.targetType}, ${lnk.targetId},
+              ${lnk.targetTitle}, ${cleanUrl}, ${lnk.anchorText}, ${lnk.relevanceReason}, true
+            )
+          `
+        },
+        hasDatabaseUrl,
+      )
     }
 
-    await sql`
-      INSERT INTO seo_optimization_history (
-        id, product_id, run_id, previous_fields, new_fields, generated_keywords,
-        score_before, score_after, ai_provider, ai_model, approval_status, admin_id, admin_email, notes
-      ) VALUES (
-        ${historyId}, ${run.productId}, ${run.id},
-        ${JSON.stringify(previousFields)}::jsonb,
-        ${JSON.stringify(newFields)}::jsonb,
-        ${JSON.stringify({
-          focusKeyword: finalFocusKw,
-          secondaryKeywords: finalSecondary,
-          longTailKeywords: finalLongTail,
-          semanticKeywords: finalSemantic,
-        })}::jsonb,
-        ${run.scoreBefore}, ${finalScoreAfter.total},
-        ${run.aiProvider}, ${run.aiModel}, 'approved',
-        ${params.adminId}, ${params.adminEmail},
-        ${`${activationMode === "activate_ai" ? "[Activated AI SEO]" : "[Saved AI Draft Only — Manual SEO Preserved]"} ${basePayload.editorialNotes}`}
-      )
-    `
+    await executeWithDiagnostics(
+      "seo_optimization_history",
+      [
+        { field: "aiModel", column: "ai_model", value: run.aiModel, maxLength: SEO_FIELD_LIMITS.aiModel },
+        { field: "adminEmail", column: "admin_email", value: params.adminEmail, maxLength: SEO_FIELD_LIMITS.adminIdentifier },
+      ],
+      async () => {
+        await sql`
+          INSERT INTO seo_optimization_history (
+            id, product_id, run_id, previous_fields, new_fields, generated_keywords,
+            score_before, score_after, ai_provider, ai_model, approval_status, admin_id, admin_email, notes
+          ) VALUES (
+            ${historyId}, ${run!.productId}, ${run!.id},
+            ${JSON.stringify(previousFields)}::jsonb,
+            ${JSON.stringify(newFields)}::jsonb,
+            ${JSON.stringify({
+              focusKeyword: finalFocusKw,
+              secondaryKeywords: finalSecondary,
+              longTailKeywords: finalLongTail,
+              semanticKeywords: finalSemantic,
+            })}::jsonb,
+            ${run!.scoreBefore}, ${finalScoreAfter.total},
+            ${run!.aiProvider}, ${run!.aiModel}, 'approved',
+            ${params.adminId}, ${params.adminEmail},
+            ${`${activationMode === "activate_ai" ? "[Activated AI SEO]" : "[Saved AI Draft Only — Manual SEO Preserved]"} ${basePayload.editorialNotes}`}
+          )
+        `
+      },
+      hasDatabaseUrl,
+    )
 
-    await sql`
-      UPDATE seo_daily_runs SET
-        status = 'approved',
-        generated_payload = ${JSON.stringify(finalPayload)}::jsonb,
-        score_after = ${finalScoreAfter.total},
-        approved_by = ${params.adminEmail},
-        approved_at = NOW(),
-        updated_at = NOW()
-      WHERE id = ${run.id}
-    `
+    await executeWithDiagnostics(
+      "seo_daily_runs",
+      [
+        { field: "approvedBy", column: "approved_by", value: params.adminEmail, maxLength: SEO_FIELD_LIMITS.adminIdentifier },
+      ],
+      async () => {
+        await sql`
+          UPDATE seo_daily_runs SET
+            status = 'approved',
+            generated_payload = ${JSON.stringify(finalPayload)}::jsonb,
+            score_after = ${finalScoreAfter.total},
+            approved_by = ${params.adminEmail},
+            approved_at = NOW(),
+            updated_at = NOW()
+          WHERE id = ${run!.id}
+        `
+      },
+      hasDatabaseUrl,
+    )
   } else {
     if (activationMode === "activate_ai") {
       await sql`
@@ -1807,11 +1902,11 @@ export async function restoreHistoryRecord(params: {
   }
 
   const prev = record.previousFields || {}
-  const restoredTitle = sanitizePlainText(prev.seoTitle || "", 140)
-  const restoredMeta = sanitizePlainText(prev.metaDescription || "", 280)
-  const restoredShort = sanitizePlainText(prev.shortDescription || "", 750)
+  const restoredTitle = sanitizePlainText(prev.seoTitle || "", SEO_FIELD_LIMITS.seoTitle)
+  const restoredMeta = sanitizePlainText(prev.metaDescription || "", SEO_FIELD_LIMITS.metaDescription)
+  const restoredShort = sanitizePlainText(prev.shortDescription || "", SEO_FIELD_LIMITS.shortDescription)
   const restoredDesc = typeof prev.description === "string" ? prev.description : ""
-  const restoredFocus = sanitizePlainText(prev.focusKeyword || "", 120)
+  const restoredFocus = sanitizePlainText(prev.focusKeyword || "", SEO_FIELD_LIMITS.focusKeyword)
   const restoredSecondary = Array.isArray(prev.secondaryKeywords) ? prev.secondaryKeywords : []
   const restoredLongTail = Array.isArray(prev.longTailKeywords) ? prev.longTailKeywords : []
   const restoredAlts = Array.isArray(prev.imageAltTexts) ? prev.imageAltTexts : []
@@ -1829,38 +1924,59 @@ export async function restoreHistoryRecord(params: {
       WHERE id = ${record.productId}
     `
 
-    await sql`
-      UPDATE seo_metadata SET
-        seo_title = ${restoredTitle},
-        meta_description = ${restoredMeta},
-        focus_keyword = ${restoredFocus},
-        secondary_keywords = ${JSON.stringify(restoredSecondary)}::jsonb,
-        long_tail_keywords = ${JSON.stringify(restoredLongTail)}::jsonb,
-        short_description = ${restoredShort},
-        optimized_description = ${restoredDesc},
-        image_alt_texts = ${JSON.stringify(restoredAlts)}::jsonb,
-        faqs = ${JSON.stringify(restoredFaqs)}::jsonb,
-        seo_score = ${record.scoreBefore},
-        updated_at = NOW()
-      WHERE product_id = ${record.productId}
-    `
+    await executeWithDiagnostics(
+      "seo_metadata",
+      [
+        { field: "seoTitle", column: "seo_title", value: restoredTitle, maxLength: SEO_FIELD_LIMITS.seoTitle },
+        { field: "metaDescription", column: "meta_description", value: restoredMeta, maxLength: SEO_FIELD_LIMITS.metaDescription },
+        { field: "focusKeyword", column: "focus_keyword", value: restoredFocus, maxLength: SEO_FIELD_LIMITS.focusKeyword },
+        { field: "shortDescription", column: "short_description", value: restoredShort, maxLength: SEO_FIELD_LIMITS.shortDescription },
+      ],
+      async () => {
+        await sql`
+          UPDATE seo_metadata SET
+            seo_title = ${restoredTitle},
+            meta_description = ${restoredMeta},
+            focus_keyword = ${restoredFocus},
+            secondary_keywords = ${JSON.stringify(restoredSecondary)}::jsonb,
+            long_tail_keywords = ${JSON.stringify(restoredLongTail)}::jsonb,
+            short_description = ${restoredShort},
+            optimized_description = ${restoredDesc},
+            image_alt_texts = ${JSON.stringify(restoredAlts)}::jsonb,
+            faqs = ${JSON.stringify(restoredFaqs)}::jsonb,
+            seo_score = ${record!.scoreBefore},
+            updated_at = NOW()
+          WHERE product_id = ${record!.productId}
+        `
+      },
+      hasDatabaseUrl,
+    )
 
-    await sql`
-      INSERT INTO seo_optimization_history (
-        id, product_id, run_id, previous_fields, new_fields, generated_keywords,
-        score_before, score_after, ai_provider, ai_model, approval_status, restored_from_id,
-        admin_id, admin_email, notes
-      ) VALUES (
-        ${newHistoryId}, ${record.productId}, ${record.runId},
-        ${JSON.stringify(record.newFields)}::jsonb,
-        ${JSON.stringify(record.previousFields)}::jsonb,
-        ${JSON.stringify(record.generatedKeywords)}::jsonb,
-        ${record.scoreAfter}, ${record.scoreBefore},
-        'manual-restore', 'restore', 'restored', ${record.id},
-        ${params.adminId}, ${params.adminEmail},
-        ${`Restored previous SEO values & active source (${restoredSource}) from optimization ${record.id.slice(0, 8)}`}
-      )
-    `
+    await executeWithDiagnostics(
+      "seo_optimization_history",
+      [
+        { field: "adminEmail", column: "admin_email", value: params.adminEmail, maxLength: SEO_FIELD_LIMITS.adminIdentifier },
+      ],
+      async () => {
+        await sql`
+          INSERT INTO seo_optimization_history (
+            id, product_id, run_id, previous_fields, new_fields, generated_keywords,
+            score_before, score_after, ai_provider, ai_model, approval_status, restored_from_id,
+            admin_id, admin_email, notes
+          ) VALUES (
+            ${newHistoryId}, ${record!.productId}, ${record!.runId},
+            ${JSON.stringify(record!.newFields)}::jsonb,
+            ${JSON.stringify(record!.previousFields)}::jsonb,
+            ${JSON.stringify(record!.generatedKeywords)}::jsonb,
+            ${record!.scoreAfter}, ${record!.scoreBefore},
+            'manual-restore', 'restore', 'restored', ${record!.id},
+            ${params.adminId}, ${params.adminEmail},
+            ${`Restored previous SEO values & active source (${restoredSource}) from optimization ${record!.id.slice(0, 8)}`}
+          )
+        `
+      },
+      hasDatabaseUrl,
+    )
   } else {
     await sql`
       UPDATE products SET

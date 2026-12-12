@@ -1070,6 +1070,11 @@ function runMockQuery(queryText: string): any[] {
   }
 
   if (qLower.includes("from products")) {
+    const skuMatch = q.match(/where\s+(?:p\.)?sku\s*=\s*'([^']+)'/i)
+    if (skuMatch) {
+      return db.products.filter((p) => String(p.sku || "").toLowerCase() === skuMatch[1].toLowerCase())
+    }
+
     const slugMatch = q.match(/p\.slug\s*=\s*'([^']+)'/i) || q.match(/slug\s*=\s*'([^']+)'/i)
     if (slugMatch) {
       return db.products.filter(

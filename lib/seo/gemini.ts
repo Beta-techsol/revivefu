@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from "@google/genai"
 import { z } from "zod"
 import { redactErrorMessage, sanitizeInternalPath, sanitizePlainText, sanitizeSeoHtml } from "./security"
+import { SEO_FIELD_LIMITS } from "./validation"
 import type { CatalogLinkContext } from "./keyword-research"
 import type {
   CategorySeoPayload,
@@ -154,52 +155,41 @@ export async function listVerifiedGeminiModels(): Promise<{
   }
 }
 
-function truncateAtWord(text: string, maxLen: number): string {
-  const clean = text.trim()
-  if (clean.length <= maxLen) return clean
-  const sliced = clean.slice(0, maxLen)
-  const lastSpace = sliced.lastIndexOf(" ")
-  if (lastSpace > Math.floor(maxLen * 0.6)) {
-    return sliced.slice(0, lastSpace).trim()
-  }
-  return sliced.trim()
-}
-
 const generatedPayloadSchema = z.object({
-  seoTitle: z.string().trim().min(5).max(300),
-  metaDescription: z.string().trim().min(20).max(600),
-  focusKeyword: z.string().trim().min(2).max(200),
-  secondaryKeywords: z.array(z.string().trim().min(1).max(200)).min(1).max(15),
-  longTailKeywords: z.array(z.string().trim().min(2).max(250)).min(1).max(15),
-  semanticKeywords: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
-  searchIntent: z.string().trim().min(2).max(400),
-  entities: z.array(z.string().trim().min(1).max(200)).min(1).max(25),
-  userQuestions: z.array(z.string().trim().min(3).max(400)).max(12),
-  relatedSearchTerms: z.array(z.string().trim().min(2).max(250)).max(12).optional().default([]),
-  intentGaps: z.array(z.string().trim().min(3).max(400)).max(12),
-  shortDescription: z.string().trim().min(15).max(1400),
-  descriptionHtml: z.string().trim().max(30000),
+  seoTitle: z.string().trim().min(5).max(SEO_FIELD_LIMITS.seoTitle),
+  metaDescription: z.string().trim().min(20).max(SEO_FIELD_LIMITS.metaDescription),
+  focusKeyword: z.string().trim().min(2).max(SEO_FIELD_LIMITS.focusKeyword),
+  secondaryKeywords: z.array(z.string().trim().min(1).max(SEO_FIELD_LIMITS.secondaryKeywordItem)).min(1).max(15),
+  longTailKeywords: z.array(z.string().trim().min(2).max(SEO_FIELD_LIMITS.longTailKeywordItem)).min(1).max(15),
+  semanticKeywords: z.array(z.string().trim().min(1).max(SEO_FIELD_LIMITS.semanticKeywordItem)).min(1).max(20),
+  searchIntent: z.string().trim().min(2).max(SEO_FIELD_LIMITS.searchIntent),
+  entities: z.array(z.string().trim().min(1).max(SEO_FIELD_LIMITS.entityItem)).min(1).max(25),
+  userQuestions: z.array(z.string().trim().min(3).max(SEO_FIELD_LIMITS.userQuestionItem)).max(12),
+  relatedSearchTerms: z.array(z.string().trim().min(2).max(SEO_FIELD_LIMITS.relatedSearchTermItem)).max(12).optional().default([]),
+  intentGaps: z.array(z.string().trim().min(3).max(SEO_FIELD_LIMITS.intentGapItem)).max(12),
+  shortDescription: z.string().trim().min(15).max(SEO_FIELD_LIMITS.shortDescription),
+  descriptionHtml: z.string().trim().max(SEO_FIELD_LIMITS.descriptionHtml),
   shouldRewriteDescription: z.boolean(),
-  descriptionRewriteReason: z.string().trim().min(2).max(1000),
-  ogTitle: z.string().trim().max(300).optional().default(""),
-  ogDescription: z.string().trim().max(600).optional().default(""),
-  twitterTitle: z.string().trim().max(300).optional().default(""),
-  twitterDescription: z.string().trim().max(600).optional().default(""),
+  descriptionRewriteReason: z.string().trim().min(2).max(SEO_FIELD_LIMITS.descriptionRewriteReason),
+  ogTitle: z.string().trim().max(SEO_FIELD_LIMITS.ogTitle).optional().default(""),
+  ogDescription: z.string().trim().max(SEO_FIELD_LIMITS.ogDescription).optional().default(""),
+  twitterTitle: z.string().trim().max(SEO_FIELD_LIMITS.twitterTitle).optional().default(""),
+  twitterDescription: z.string().trim().max(SEO_FIELD_LIMITS.twitterDescription).optional().default(""),
   imageAltTexts: z
     .array(
       z.object({
         imageUrl: z.string().trim().min(1),
-        altText: z.string().trim().min(3).max(350),
-        title: z.string().trim().max(250).optional().default(""),
-        description: z.string().trim().max(500).optional().default(""),
+        altText: z.string().trim().min(3).max(SEO_FIELD_LIMITS.imageAltText),
+        title: z.string().trim().max(SEO_FIELD_LIMITS.imageTitle).optional().default(""),
+        description: z.string().trim().max(SEO_FIELD_LIMITS.imageDescription).optional().default(""),
       }),
     )
     .max(30),
   faqs: z
     .array(
       z.object({
-        question: z.string().trim().min(3).max(450),
-        answer: z.string().trim().min(5).max(1500),
+        question: z.string().trim().min(3).max(SEO_FIELD_LIMITS.faqQuestion),
+        answer: z.string().trim().min(5).max(SEO_FIELD_LIMITS.faqAnswer),
       }),
     )
     .max(12),
@@ -210,37 +200,37 @@ const generatedPayloadSchema = z.object({
           (v) => (typeof v === "string" ? v.trim().toLowerCase() : v),
           z.enum(["category", "product", "blog"]),
         ),
-        targetId: z.string().trim(),
-        targetTitle: z.string().trim().min(1).max(300),
-        targetUrl: z.string().trim().min(1).max(500),
-        anchorText: z.string().trim().min(1).max(250),
-        relevanceReason: z.string().trim().min(2).max(500),
+        targetId: z.string().trim().max(SEO_FIELD_LIMITS.targetId),
+        targetTitle: z.string().trim().min(1).max(SEO_FIELD_LIMITS.targetTitle),
+        targetUrl: z.string().trim().min(1).max(SEO_FIELD_LIMITS.targetUrl),
+        anchorText: z.string().trim().min(1).max(SEO_FIELD_LIMITS.anchorText),
+        relevanceReason: z.string().trim().min(2).max(SEO_FIELD_LIMITS.relevanceReason),
       }),
     )
     .max(12),
-  editorialNotes: z.string().trim().min(2).max(1500),
+  editorialNotes: z.string().trim().min(2).max(SEO_FIELD_LIMITS.editorialNotes),
 })
 
 const categoryPayloadSchema = z.object({
-  seoTitle: z.string().trim().min(5).max(300),
-  metaDescription: z.string().trim().min(20).max(600),
-  focusKeyword: z.string().trim().min(2).max(200),
-  secondaryKeywords: z.array(z.string().trim().min(1).max(200)).min(1).max(15),
-  longTailKeywords: z.array(z.string().trim().min(2).max(250)).min(1).max(15),
-  semanticKeywords: z.array(z.string().trim().min(1).max(200)).min(1).max(20),
-  searchIntent: z.string().trim().min(2).max(400),
-  shortIntro: z.string().trim().min(20).max(1600),
-  seoContentHtml: z.string().trim().max(30000),
-  ogTitle: z.string().trim().max(300).optional().default(""),
-  ogDescription: z.string().trim().max(600).optional().default(""),
-  twitterTitle: z.string().trim().max(300).optional().default(""),
-  twitterDescription: z.string().trim().max(600).optional().default(""),
-  relatedSearchTerms: z.array(z.string().trim().min(2).max(250)).max(12).optional().default([]),
+  seoTitle: z.string().trim().min(5).max(SEO_FIELD_LIMITS.seoTitle),
+  metaDescription: z.string().trim().min(20).max(SEO_FIELD_LIMITS.metaDescription),
+  focusKeyword: z.string().trim().min(2).max(SEO_FIELD_LIMITS.focusKeyword),
+  secondaryKeywords: z.array(z.string().trim().min(1).max(SEO_FIELD_LIMITS.secondaryKeywordItem)).min(1).max(15),
+  longTailKeywords: z.array(z.string().trim().min(2).max(SEO_FIELD_LIMITS.longTailKeywordItem)).min(1).max(15),
+  semanticKeywords: z.array(z.string().trim().min(1).max(SEO_FIELD_LIMITS.semanticKeywordItem)).min(1).max(20),
+  searchIntent: z.string().trim().min(2).max(SEO_FIELD_LIMITS.searchIntent),
+  shortIntro: z.string().trim().min(20).max(SEO_FIELD_LIMITS.shortIntro),
+  seoContentHtml: z.string().trim().max(SEO_FIELD_LIMITS.seoContentHtml),
+  ogTitle: z.string().trim().max(SEO_FIELD_LIMITS.ogTitle).optional().default(""),
+  ogDescription: z.string().trim().max(SEO_FIELD_LIMITS.ogDescription).optional().default(""),
+  twitterTitle: z.string().trim().max(SEO_FIELD_LIMITS.twitterTitle).optional().default(""),
+  twitterDescription: z.string().trim().max(SEO_FIELD_LIMITS.twitterDescription).optional().default(""),
+  relatedSearchTerms: z.array(z.string().trim().min(2).max(SEO_FIELD_LIMITS.relatedSearchTermItem)).max(12).optional().default([]),
   faqs: z
     .array(
       z.object({
-        question: z.string().trim().min(3).max(450),
-        answer: z.string().trim().min(5).max(1500),
+        question: z.string().trim().min(3).max(SEO_FIELD_LIMITS.faqQuestion),
+        answer: z.string().trim().min(5).max(SEO_FIELD_LIMITS.faqAnswer),
       }),
     )
     .max(12),
@@ -251,15 +241,15 @@ const categoryPayloadSchema = z.object({
           (v) => (typeof v === "string" ? v.trim().toLowerCase() : v),
           z.enum(["category", "product", "blog"]),
         ),
-        targetId: z.string().trim(),
-        targetTitle: z.string().trim().min(1).max(300),
-        targetUrl: z.string().trim().min(1).max(500),
-        anchorText: z.string().trim().min(1).max(250),
-        relevanceReason: z.string().trim().min(2).max(500),
+        targetId: z.string().trim().max(SEO_FIELD_LIMITS.targetId),
+        targetTitle: z.string().trim().min(1).max(SEO_FIELD_LIMITS.targetTitle),
+        targetUrl: z.string().trim().min(1).max(SEO_FIELD_LIMITS.targetUrl),
+        anchorText: z.string().trim().min(1).max(SEO_FIELD_LIMITS.anchorText),
+        relevanceReason: z.string().trim().min(2).max(SEO_FIELD_LIMITS.relevanceReason),
       }),
     )
     .max(12),
-  editorialNotes: z.string().trim().min(2).max(1500),
+  editorialNotes: z.string().trim().min(2).max(SEO_FIELD_LIMITS.editorialNotes),
 })
 
 export interface GeminiGenerationHooks {
@@ -567,9 +557,9 @@ STRICT ACCURACY & HUMAN WRITING RULES:
     data.imageAltTexts.map((item) => [
       item.imageUrl.trim(),
       {
-        altText: truncateAtWord(sanitizePlainText(item.altText, 240), 155),
-        title: truncateAtWord(sanitizePlainText(item.title, 180), 110),
-        description: truncateAtWord(sanitizePlainText(item.description, 320), 220),
+        altText: sanitizePlainText(item.altText, SEO_FIELD_LIMITS.imageAltText),
+        title: sanitizePlainText(item.title, SEO_FIELD_LIMITS.imageTitle),
+        description: sanitizePlainText(item.description, SEO_FIELD_LIMITS.imageDescription),
       },
     ]),
   )
@@ -580,15 +570,15 @@ STRICT ACCURACY & HUMAN WRITING RULES:
       imageUrl: imgUrl,
       altText:
         matched?.altText ||
-        truncateAtWord(sanitizePlainText(positional?.altText, 240), 155) ||
+        sanitizePlainText(positional?.altText, SEO_FIELD_LIMITS.imageAltText) ||
         `${product.name} - View ${idx + 1}`,
       title:
         matched?.title ||
-        truncateAtWord(sanitizePlainText(positional?.title, 180), 110) ||
+        sanitizePlainText(positional?.title, SEO_FIELD_LIMITS.imageTitle) ||
         `${product.name} Image ${idx + 1}`,
       description:
         matched?.description ||
-        truncateAtWord(sanitizePlainText(positional?.description, 320), 220) ||
+        sanitizePlainText(positional?.description, SEO_FIELD_LIMITS.imageDescription) ||
         `${product.name} photo from Revive Furniture Pakistan.`,
     }
   })
@@ -599,55 +589,76 @@ STRICT ACCURACY & HUMAN WRITING RULES:
       if (!cleanPath || !validTargetUrls.has(cleanPath)) return null
       return {
         targetType: lnk.targetType,
-        targetId: sanitizePlainText(lnk.targetId, 100),
-        targetTitle: truncateAtWord(sanitizePlainText(lnk.targetTitle, 240), 180),
+        targetId: sanitizePlainText(lnk.targetId, SEO_FIELD_LIMITS.targetId),
+        targetTitle: sanitizePlainText(lnk.targetTitle, SEO_FIELD_LIMITS.targetTitle),
         targetUrl: cleanPath,
-        anchorText: truncateAtWord(sanitizePlainText(lnk.anchorText, 200), 120),
-        relevanceReason: truncateAtWord(sanitizePlainText(lnk.relevanceReason, 400), 280),
+        anchorText: sanitizePlainText(lnk.anchorText, SEO_FIELD_LIMITS.anchorText),
+        relevanceReason: sanitizePlainText(lnk.relevanceReason, SEO_FIELD_LIMITS.relevanceReason),
       }
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .slice(0, 8)
 
-  const finalTitle = truncateAtWord(sanitizePlainText(data.seoTitle, 240), 115)
-  const finalMeta = truncateAtWord(sanitizePlainText(data.metaDescription, 400), 240)
+  const finalTitle = sanitizePlainText(data.seoTitle, SEO_FIELD_LIMITS.seoTitle)
+  const finalMeta = sanitizePlainText(data.metaDescription, SEO_FIELD_LIMITS.metaDescription)
   const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
 
   const sanitizedPayload: GeneratedSeoPayload = {
     seoTitle: finalTitle,
     metaDescription: finalMeta,
-    focusKeyword: truncateAtWord(sanitizePlainText(data.focusKeyword, 180), 100),
+    focusKeyword: sanitizePlainText(data.focusKeyword, SEO_FIELD_LIMITS.focusKeyword),
     secondaryKeywords: Array.from(
-      new Set(data.secondaryKeywords.map((k) => truncateAtWord(sanitizePlainText(k, 160), 90)).filter(Boolean)),
-    ).slice(0, 10),
-    longTailKeywords: Array.from(
-      new Set(data.longTailKeywords.map((k) => truncateAtWord(sanitizePlainText(k, 200), 120)).filter(Boolean)),
-    ).slice(0, 10),
-    semanticKeywords: Array.from(
-      new Set(data.semanticKeywords.map((k) => truncateAtWord(sanitizePlainText(k, 160), 90)).filter(Boolean)),
-    ).slice(0, 12),
-    searchIntent: truncateAtWord(sanitizePlainText(data.searchIntent, 200), 120),
-    entities: Array.from(
-      new Set(data.entities.map((e) => truncateAtWord(sanitizePlainText(e, 160), 90)).filter(Boolean)),
-    ).slice(0, 15),
-    userQuestions: data.userQuestions.map((q) => truncateAtWord(sanitizePlainText(q, 300), 200)).filter(Boolean).slice(0, 8),
-    relatedSearchTerms: Array.from(
       new Set(
-        (data.relatedSearchTerms?.length ? data.relatedSearchTerms : data.userQuestions)
-          .map((q) => truncateAtWord(sanitizePlainText(q, 240), 160))
+        data.secondaryKeywords
+          .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.secondaryKeywordItem))
           .filter(Boolean),
       ),
     ).slice(0, 10),
-    intentGaps: data.intentGaps.map((g) => truncateAtWord(sanitizePlainText(g, 300), 200)).filter(Boolean).slice(0, 8),
-    shortDescription: truncateAtWord(sanitizePlainText(data.shortDescription, 900), 750),
+    longTailKeywords: Array.from(
+      new Set(
+        data.longTailKeywords
+          .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.longTailKeywordItem))
+          .filter(Boolean),
+      ),
+    ).slice(0, 10),
+    semanticKeywords: Array.from(
+      new Set(
+        data.semanticKeywords
+          .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.semanticKeywordItem))
+          .filter(Boolean),
+      ),
+    ).slice(0, 12),
+    searchIntent: sanitizePlainText(data.searchIntent, SEO_FIELD_LIMITS.searchIntent),
+    entities: Array.from(
+      new Set(data.entities.map((e) => sanitizePlainText(e, SEO_FIELD_LIMITS.entityItem)).filter(Boolean)),
+    ).slice(0, 15),
+    userQuestions: data.userQuestions
+      .map((q) => sanitizePlainText(q, SEO_FIELD_LIMITS.userQuestionItem))
+      .filter(Boolean)
+      .slice(0, 8),
+    relatedSearchTerms: Array.from(
+      new Set(
+        (data.relatedSearchTerms?.length ? data.relatedSearchTerms : data.userQuestions)
+          .map((q) => sanitizePlainText(q, SEO_FIELD_LIMITS.relatedSearchTermItem))
+          .filter(Boolean),
+      ),
+    ).slice(0, 10),
+    intentGaps: data.intentGaps
+      .map((g) => sanitizePlainText(g, SEO_FIELD_LIMITS.intentGapItem))
+      .filter(Boolean)
+      .slice(0, 8),
+    shortDescription: sanitizePlainText(data.shortDescription, SEO_FIELD_LIMITS.shortDescription),
     descriptionHtml: sanitizeSeoHtml(data.descriptionHtml),
     shouldRewriteDescription: Boolean(data.shouldRewriteDescription),
-    descriptionRewriteReason: truncateAtWord(sanitizePlainText(data.descriptionRewriteReason, 500), 350),
-    ogTitle: truncateAtWord(sanitizePlainText(data.ogTitle, 240), 115) || finalTitle,
-    ogDescription: truncateAtWord(sanitizePlainText(data.ogDescription, 400), 240) || finalMeta,
+    descriptionRewriteReason: sanitizePlainText(
+      data.descriptionRewriteReason,
+      SEO_FIELD_LIMITS.descriptionRewriteReason,
+    ),
+    ogTitle: sanitizePlainText(data.ogTitle, SEO_FIELD_LIMITS.ogTitle) || finalTitle,
+    ogDescription: sanitizePlainText(data.ogDescription, SEO_FIELD_LIMITS.ogDescription) || finalMeta,
     ogImage: product.images[0] || "",
-    twitterTitle: truncateAtWord(sanitizePlainText(data.twitterTitle, 240), 115) || finalTitle,
-    twitterDescription: truncateAtWord(sanitizePlainText(data.twitterDescription, 400), 240) || finalMeta,
+    twitterTitle: sanitizePlainText(data.twitterTitle, SEO_FIELD_LIMITS.twitterTitle) || finalTitle,
+    twitterDescription: sanitizePlainText(data.twitterDescription, SEO_FIELD_LIMITS.twitterDescription) || finalMeta,
     twitterImage: product.images[0] || "",
     canonicalUrl: `${baseUrl}/product/${product.slug}`,
     robotsIndex: product.robotsIndex !== false,
@@ -655,12 +666,13 @@ STRICT ACCURACY & HUMAN WRITING RULES:
     imageAltTexts: normalizedAlts,
     faqs: data.faqs
       .map((f) => ({
-        question: truncateAtWord(sanitizePlainText(f.question, 300), 220),
-        answer: truncateAtWord(sanitizePlainText(f.answer, 900), 650),
+        question: sanitizePlainText(f.question, SEO_FIELD_LIMITS.faqQuestion),
+        answer: sanitizePlainText(f.answer, SEO_FIELD_LIMITS.faqAnswer),
       }))
-      .slice(0, 8),
+      .filter((f) => f.question && f.answer)
+      .slice(0, 10),
     internalLinks: verifiedLinks,
-    editorialNotes: truncateAtWord(sanitizePlainText(data.editorialNotes, 900), 600),
+    editorialNotes: sanitizePlainText(data.editorialNotes, SEO_FIELD_LIMITS.editorialNotes),
   }
 
   return { payload: sanitizedPayload, modelUsed: modelToUse }
@@ -840,46 +852,59 @@ NEVER invent prices, materials, warranties, or shipping promises not present in 
       if (!cleanPath || !validTargetUrls.has(cleanPath)) return null
       return {
         targetType: lnk.targetType,
-        targetId: sanitizePlainText(lnk.targetId, 100),
-        targetTitle: truncateAtWord(sanitizePlainText(lnk.targetTitle, 240), 180),
+        targetId: sanitizePlainText(lnk.targetId, SEO_FIELD_LIMITS.targetId),
+        targetTitle: sanitizePlainText(lnk.targetTitle, SEO_FIELD_LIMITS.targetTitle),
         targetUrl: cleanPath,
-        anchorText: truncateAtWord(sanitizePlainText(lnk.anchorText, 200), 120),
-        relevanceReason: truncateAtWord(sanitizePlainText(lnk.relevanceReason, 400), 280),
+        anchorText: sanitizePlainText(lnk.anchorText, SEO_FIELD_LIMITS.anchorText),
+        relevanceReason: sanitizePlainText(lnk.relevanceReason, SEO_FIELD_LIMITS.relevanceReason),
       }
     })
     .filter((i): i is NonNullable<typeof i> => i !== null)
     .slice(0, 8)
 
-  const seoTitle = truncateAtWord(sanitizePlainText(data.seoTitle, 240), 115)
-  const metaDescription = truncateAtWord(sanitizePlainText(data.metaDescription, 400), 240)
+  const seoTitle = sanitizePlainText(data.seoTitle, SEO_FIELD_LIMITS.seoTitle)
+  const metaDescription = sanitizePlainText(data.metaDescription, SEO_FIELD_LIMITS.metaDescription)
 
   return {
     modelUsed: modelToUse,
     payload: {
       seoTitle,
       metaDescription,
-      focusKeyword: truncateAtWord(sanitizePlainText(data.focusKeyword, 180), 100),
-      secondaryKeywords: data.secondaryKeywords.map((k) => sanitizePlainText(k, 90)).filter(Boolean).slice(0, 10),
-      longTailKeywords: data.longTailKeywords.map((k) => sanitizePlainText(k, 120)).filter(Boolean).slice(0, 10),
-      semanticKeywords: data.semanticKeywords.map((k) => sanitizePlainText(k, 90)).filter(Boolean).slice(0, 12),
-      searchIntent: truncateAtWord(sanitizePlainText(data.searchIntent, 200), 120),
-      shortIntro: truncateAtWord(sanitizePlainText(data.shortIntro, 1200), 1000),
+      focusKeyword: sanitizePlainText(data.focusKeyword, SEO_FIELD_LIMITS.focusKeyword),
+      secondaryKeywords: data.secondaryKeywords
+        .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.secondaryKeywordItem))
+        .filter(Boolean)
+        .slice(0, 10),
+      longTailKeywords: data.longTailKeywords
+        .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.longTailKeywordItem))
+        .filter(Boolean)
+        .slice(0, 10),
+      semanticKeywords: data.semanticKeywords
+        .map((k) => sanitizePlainText(k, SEO_FIELD_LIMITS.semanticKeywordItem))
+        .filter(Boolean)
+        .slice(0, 12),
+      searchIntent: sanitizePlainText(data.searchIntent, SEO_FIELD_LIMITS.searchIntent),
+      shortIntro: sanitizePlainText(data.shortIntro, SEO_FIELD_LIMITS.shortIntro),
       seoContentHtml: sanitizeSeoHtml(data.seoContentHtml),
-      ogTitle: truncateAtWord(sanitizePlainText(data.ogTitle, 240), 115) || seoTitle,
-      ogDescription: truncateAtWord(sanitizePlainText(data.ogDescription, 400), 240) || metaDescription,
-      twitterTitle: truncateAtWord(sanitizePlainText(data.twitterTitle, 240), 115) || seoTitle,
-      twitterDescription: truncateAtWord(sanitizePlainText(data.twitterDescription, 400), 240) || metaDescription,
+      ogTitle: sanitizePlainText(data.ogTitle, SEO_FIELD_LIMITS.ogTitle) || seoTitle,
+      ogDescription: sanitizePlainText(data.ogDescription, SEO_FIELD_LIMITS.ogDescription) || metaDescription,
+      twitterTitle: sanitizePlainText(data.twitterTitle, SEO_FIELD_LIMITS.twitterTitle) || seoTitle,
+      twitterDescription: sanitizePlainText(data.twitterDescription, SEO_FIELD_LIMITS.twitterDescription) || metaDescription,
       robotsIndex: category.robotsIndex !== false,
       robotsFollow: category.robotsFollow !== false,
-      relatedSearchTerms: (data.relatedSearchTerms || []).map((t) => sanitizePlainText(t, 160)).filter(Boolean).slice(0, 10),
+      relatedSearchTerms: (data.relatedSearchTerms || [])
+        .map((t) => sanitizePlainText(t, SEO_FIELD_LIMITS.relatedSearchTermItem))
+        .filter(Boolean)
+        .slice(0, 10),
       faqs: data.faqs
         .map((f) => ({
-          question: truncateAtWord(sanitizePlainText(f.question, 300), 220),
-          answer: truncateAtWord(sanitizePlainText(f.answer, 900), 650),
+          question: sanitizePlainText(f.question, SEO_FIELD_LIMITS.faqQuestion),
+          answer: sanitizePlainText(f.answer, SEO_FIELD_LIMITS.faqAnswer),
         }))
-        .slice(0, 8),
+        .filter((f) => f.question && f.answer)
+        .slice(0, 10),
       internalLinks: verifiedLinks,
-      editorialNotes: truncateAtWord(sanitizePlainText(data.editorialNotes, 900), 600),
+      editorialNotes: sanitizePlainText(data.editorialNotes, SEO_FIELD_LIMITS.editorialNotes),
     },
   }
 }

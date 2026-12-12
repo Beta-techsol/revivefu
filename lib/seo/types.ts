@@ -353,6 +353,15 @@ export interface RunTelemetry {
   resumedFromStage?: SeoStageKey | null
 }
 
+export interface SeoErrorDetails {
+  field: string
+  column?: string
+  table: string
+  maxLength: number | null
+  actualLength: number | null
+  suggestedAction: string
+}
+
 export interface RunProgressState {
   runId: string | null
   overallStatus: DailyRunStatus
@@ -363,6 +372,7 @@ export interface RunProgressState {
   failedStage: SeoStageKey | null
   errorCode: string | null
   errorMessage: string | null
+  errorDetails?: SeoErrorDetails | null
   safeToRetry: boolean
   stages: SeoStageRecord[]
   telemetry: RunTelemetry

@@ -167,6 +167,9 @@ export interface GeneratedSeoPayload {
   descriptionHtml: string
   shouldRewriteDescription: boolean
   descriptionRewriteReason: string
+  suggestedSlug?: string
+  features?: string[]
+  benefits?: string[]
   ogTitle: string
   ogDescription: string
   ogImage?: string
@@ -397,6 +400,14 @@ export interface SeoErrorDetails {
   suggestedAction: string
 }
 
+export interface SeoStreamMessage {
+  id: string
+  timestamp: string
+  role: "assistant" | "system"
+  stage: SeoStageKey
+  message: string
+}
+
 export interface RunProgressState {
   runId: string | null
   overallStatus: DailyRunStatus
@@ -411,6 +422,10 @@ export interface RunProgressState {
   safeToRetry: boolean
   stages: SeoStageRecord[]
   telemetry: RunTelemetry
+  streamLog?: SeoStreamMessage[]
+  partialPayload?: Partial<GeneratedSeoPayload> | null
+  streamingField?: string | null
+  streamCharsReceived?: number
 }
 
 export interface RunStageCheckpoint {

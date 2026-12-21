@@ -27,10 +27,12 @@ import SeoProgressTracker from "@/components/admin/seo/seo-progress-tracker"
 import TechnicalAuditPanel from "@/components/admin/seo/technical-audit-panel"
 import type {
   ActivationMode,
+  GeneratedSeoPayload,
   OptimizationHistoryRecord,
   RunProgressState,
   SeoErrorDetails,
   SeoStageKey,
+  SeoStreamMessage,
 } from "@/lib/seo/types"
 
 const STAGE_TEMPLATE: Array<{ key: SeoStageKey; stepNumber: number; label: string }> = [
@@ -130,8 +132,13 @@ export default function AdminSeoPage() {
   >([])
 
   const [runningDaily, setRunningDaily] = useState(false)
+  const [paused, setPaused] = useState(false)
   const [checkingStatus, setCheckingStatus] = useState(false)
   const [liveProgress, setLiveProgress] = useState<RunProgressState | null>(null)
+  const [liveStreamLog, setLiveStreamLog] = useState<SeoStreamMessage[]>([])
+  const [livePartialPayload, setLivePartialPayload] = useState<Partial<GeneratedSeoPayload> | null>(null)
+  const [streamingField, setStreamingField] = useState<string | null>(null)
+  const [streamCharsReceived, setStreamCharsReceived] = useState(0)
   const [liveProductMeta, setLiveProductMeta] = useState<{ name?: string | null; slug?: string | null } | null>(null)
   const [trackerVisible, setTrackerVisible] = useState(false)
 
@@ -146,6 +153,8 @@ export default function AdminSeoPage() {
   const activeRunIdRef = useRef<string | null>(null)
   const lastOverrideIdRef = useRef<string | null>(null)
   const autoSwitchOnFinishRef = useRef(false)
+  const streamAbortRef = useRef<AbortController | null>(null)
+  const pausedByUserRef = useRef(false)
 
   const clearBanners = () => {
     setBannerSuccess(null)
@@ -164,6 +173,7 @@ export default function AdminSeoPage() {
   useEffect(() => {
     return () => {
       stopPolling()
+      streamAbortRef.current?.abort()
     }
   }, [stopPolling])
 
@@ -193,18 +203,30 @@ export default function AdminSeoPage() {
         setEligibleProducts(resJson.data?.eligibleProducts || [])
       }
 
-      if (!opts?.skipProgressAttach && ovData.todayRun?.status === "processing") {
-        activeRunIdRef.current = ovData.todayRun.id
-        setLiveProductMeta({
-          name: ovData.todayRun.beforeSnapshot?.name || null,
-          slug: ovData.todayRun.beforeSnapshot?.slug || null,
-        })
-        if (ovData.todayRun.progressState) {
-          setLiveProgress(ovData.todayRun.progressState)
+      if (!opts?.skipProgressAttach && ovData.todayRun) {
+        if (ovData.todayRun.progressState?.streamLog?.length) {
+          setLiveStreamLog(ovData.todayRun.progressState.streamLog)
         }
-        setTrackerVisible(true)
-        setRunningDaily(true)
-        autoSwitchOnFinishRef.current = true
+        if (ovData.todayRun.generatedPayload) {
+          setLivePartialPayload(ovData.todayRun.generatedPayload)
+        } else if (ovData.todayRun.progressState?.partialPayload) {
+          setLivePartialPayload(ovData.todayRun.progressState.partialPayload)
+        }
+        if (ovData.todayRun.status === "processing") {
+          activeRunIdRef.current = ovData.todayRun.id
+          setLiveProductMeta({
+            name: ovData.todayRun.beforeSnapshot?.name || null,
+            slug: ovData.todayRun.beforeSnapshot?.slug || null,
+          })
+          if (ovData.todayRun.progressState) {
+            setLiveProgress(ovData.todayRun.progressState)
+            setStreamingField(ovData.todayRun.progressState.streamingField || null)
+            setStreamCharsReceived(ovData.todayRun.progressState.streamCharsReceived || 0)
+          }
+          setTrackerVisible(true)
+          setRunningDaily(true)
+          autoSwitchOnFinishRef.current = false
+        }
       }
 
       return ovData
@@ -249,27 +271,41 @@ export default function AdminSeoPage() {
       if (run.progressState) {
         setLiveProgress(run.progressState)
       }
+      if (Array.isArray(run.streamLog) && run.streamLog.length > 0) {
+        setLiveStreamLog(run.streamLog)
+      }
+      if (run.generatedPayload) {
+        setLivePartialPayload(run.generatedPayload)
+      } else if (run.partialPayload) {
+        setLivePartialPayload(run.partialPayload)
+      }
+      setStreamingField(run.streamingField || null)
+      setStreamCharsReceived(Number(run.streamCharsReceived) || 0)
 
       if (run.status === "awaiting_approval") {
         stopPolling()
         setRunningDaily(false)
+        setStreamingField(null)
         await loadDashboardData({ skipProgressAttach: true })
         if (autoSwitchOnFinishRef.current) {
           autoSwitchOnFinishRef.current = false
-          setBannerSuccess(`SEO analysis completed for ${run.productName || "product"}. Review Before vs After below.`)
-          setActiveTab("optimizer")
+          setBannerSuccess(`SEO content ready for ${run.productName || "product"}. Review and click Save SEO when ready.`)
         }
       } else if (run.status === "approved" || run.status === "rejected") {
         stopPolling()
         setRunningDaily(false)
+        setStreamingField(null)
         autoSwitchOnFinishRef.current = false
         await loadDashboardData({ skipProgressAttach: true })
       } else if (run.status === "failed") {
         stopPolling()
         setRunningDaily(false)
+        setStreamingField(null)
         autoSwitchOnFinishRef.current = false
-        setBannerError(run.errorMessage || "SEO run failed.")
-        setBannerErrorDetails(run.errorDetails || run.progressState?.errorDetails || null)
+        if (!pausedByUserRef.current) {
+          setBannerError(run.errorMessage || "SEO run failed.")
+          setBannerErrorDetails(run.errorDetails || run.progressState?.errorDetails || null)
+        }
         await loadDashboardData({ skipProgressAttach: true })
       }
 
@@ -317,16 +353,32 @@ export default function AdminSeoPage() {
     }
   }
 
+  const handlePause = useCallback(() => {
+    pausedByUserRef.current = true
+    setPaused(true)
+    streamAbortRef.current?.abort()
+    streamAbortRef.current = null
+    stopPolling()
+    setRunningDaily(false)
+    setStreamingField(null)
+  }, [stopPolling])
+
   const handleRunTodaySeo = async (reoptimizeProductId?: string | null, retryRunId?: string | null) => {
     if (runningDaily) return
     clearBanners()
+    pausedByUserRef.current = false
+    setPaused(false)
     lastOverrideIdRef.current = reoptimizeProductId || null
     autoSwitchOnFinishRef.current = true
     activeRunIdRef.current = retryRunId || null
 
-    const modelName = overview?.settings?.geminiModel || "gemini-4-hydrogen"
+    const modelName = overview?.settings?.geminiModel || "gemini-3.5-flash-lite"
     const bootstrap = createClientBootstrapProgress(modelName)
     setLiveProgress(bootstrap)
+    setLiveStreamLog([])
+    setLivePartialPayload(null)
+    setStreamingField(null)
+    setStreamCharsReceived(0)
     setLiveProductMeta(
       overview?.nextCandidate && !reoptimizeProductId
         ? { name: overview.nextCandidate.name, slug: overview.nextCandidate.slug }
@@ -335,14 +387,14 @@ export default function AdminSeoPage() {
     setTrackerVisible(true)
     setRunningDaily(true)
 
-    // Poll DB state every 3.5s while POST executes so all 7 backend stages appear live
-    startPolling(retryRunId || null)
-
     const controller = new AbortController()
-    const clientTimeout = setTimeout(() => controller.abort(), 58000)
+    streamAbortRef.current = controller
+    const clientTimeout = setTimeout(() => controller.abort(new Error("client_timeout")), 62000)
+
+    let receivedTerminalEvent = false
 
     try {
-      const res = await fetch("/api/admin/seo/run", {
+      const res = await fetch("/api/admin/seo/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
@@ -352,82 +404,173 @@ export default function AdminSeoPage() {
           retryRunId: retryRunId || null,
         }),
       })
-      const json = await res.json()
 
-      // Case 1: Another tab or request already holds today's processing lock -> attach & keep polling
-      if (res.status === 409 || json.status === "in_progress") {
-        const existingRun = json.run
-        if (existingRun?.id) activeRunIdRef.current = existingRun.id
-        if (existingRun?.beforeSnapshot) {
-          setLiveProductMeta({
-            name: existingRun.beforeSnapshot.name || null,
-            slug: existingRun.beforeSnapshot.slug || null,
-          })
+      if (!res.ok || !res.body) {
+        let json: any = {}
+        try {
+          json = await res.json()
+        } catch {
+          json = {}
         }
-        if (json.progressState || existingRun?.progressState) {
-          setLiveProgress(json.progressState || existingRun.progressState)
-        }
-        startPolling(existingRun?.id || null)
-        return
-      }
-
-      // Case 2: Error returned by backend (400 / 429 / 500 / 504)
-      if (!res.ok || !json.success) {
-        stopPolling()
+        const errMsg = json.error || `Failed to start streaming SEO writer (HTTP ${res.status}).`
         setRunningDaily(false)
-        autoSwitchOnFinishRef.current = false
-        const errMsg = json.error || "Failed to run daily SEO optimization."
-        const details: SeoErrorDetails | null = json.errorDetails || json.progressState?.errorDetails || null
         setBannerError(errMsg)
-        setBannerErrorDetails(details)
-        if (json.progressState) {
-          setLiveProgress({
-            ...json.progressState,
-            errorDetails: json.progressState.errorDetails || details,
-          })
-        } else {
-          setLiveProgress((prev) =>
-            buildClientFailureFallback(
-              prev,
-              modelName,
-              json.errorCode || "PIPELINE_ERROR",
-              errMsg,
-              json.failedStage || "initializing",
-              json.safeToRetry !== false,
-              details,
-            ),
-          )
-        }
-        await loadDashboardData({ skipProgressAttach: true })
+        setLiveProgress((prev) =>
+          buildClientFailureFallback(prev, modelName, json.errorCode || "STREAM_ERROR", errMsg, "initializing", true),
+        )
         return
       }
 
-      // Case 3: Success or non-error terminal status
-      stopPolling()
-      setRunningDaily(false)
-      if (json.run?.beforeSnapshot) {
-        setLiveProductMeta({
-          name: json.run.beforeSnapshot.name || null,
-          slug: json.run.beforeSnapshot.slug || null,
-        })
-      }
-      if (json.progressState || json.run?.progressState) {
-        setLiveProgress(json.progressState || json.run.progressState)
-      }
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
 
-      if (json.status === "no_eligible_products") {
-        autoSwitchOnFinishRef.current = false
-        setBannerError(json.message)
-      } else {
-        setBannerSuccess(json.message || "SEO optimization draft ready for review.")
-        if (json.run?.generatedPayload) {
-          setActiveTab("optimizer")
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+
+        let sepIndex: number
+        while ((sepIndex = buffer.indexOf("\n\n")) !== -1) {
+          const rawBlock = buffer.slice(0, sepIndex)
+          buffer = buffer.slice(sepIndex + 2)
+
+          if (!rawBlock.trim() || rawBlock.startsWith(":")) continue
+
+          let eventName = "message"
+          const dataLines: string[] = []
+          for (const line of rawBlock.split("\n")) {
+            if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim()
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim())
+            }
+          }
+          if (dataLines.length === 0) continue
+
+          let payload: any
+          try {
+            payload = JSON.parse(dataLines.join("\n"))
+          } catch {
+            continue
+          }
+
+          if (eventName === "stage") {
+            const pState = payload as RunProgressState
+            setLiveProgress(pState)
+            if (pState.runId) activeRunIdRef.current = pState.runId
+            if (Array.isArray(pState.streamLog) && pState.streamLog.length > 0) {
+              setLiveStreamLog(pState.streamLog)
+            }
+          } else if (eventName === "log") {
+            const entry = payload as SeoStreamMessage
+            if (entry?.id && entry?.message) {
+              setLiveStreamLog((prev) => {
+                if (prev.some((m) => m.id === entry.id || (m.message === entry.message && m.stage === entry.stage))) {
+                  return prev
+                }
+                return [...prev, entry].slice(-40)
+              })
+            }
+          } else if (eventName === "delta") {
+            if (payload?.partialPayload) {
+              setLivePartialPayload(payload.partialPayload)
+            }
+            setStreamingField(payload?.activeField || null)
+            setStreamCharsReceived(Number(payload?.charsReceived) || 0)
+          } else if (eventName === "complete") {
+            receivedTerminalEvent = true
+            stopPolling()
+            setRunningDaily(false)
+            setStreamingField(null)
+
+            if (payload.status === "in_progress") {
+              const existingRun = payload.run
+              if (existingRun?.id) activeRunIdRef.current = existingRun.id
+              if (payload.progressState || existingRun?.progressState) {
+                setLiveProgress(payload.progressState || existingRun.progressState)
+              }
+              setRunningDaily(true)
+              startPolling(existingRun?.id || null)
+              return
+            }
+
+            if (payload.run?.beforeSnapshot) {
+              setLiveProductMeta({
+                name: payload.run.beforeSnapshot.name || null,
+                slug: payload.run.beforeSnapshot.slug || null,
+              })
+            }
+            if (payload.run?.generatedPayload) {
+              setLivePartialPayload(payload.run.generatedPayload)
+            }
+            if (payload.progressState || payload.run?.progressState) {
+              const ps = payload.progressState || payload.run.progressState
+              setLiveProgress(ps)
+              if (Array.isArray(ps?.streamLog)) setLiveStreamLog(ps.streamLog)
+            }
+
+            if (payload.status === "no_eligible_products") {
+              setBannerError(payload.message)
+            } else {
+              setBannerSuccess(payload.message || "SEO draft ready! Review the generated content below and click Save SEO.")
+            }
+            await loadDashboardData({ skipProgressAttach: true })
+          } else if (eventName === "error") {
+            receivedTerminalEvent = true
+            stopPolling()
+            setRunningDaily(false)
+            setStreamingField(null)
+            const errMsg = payload.error || "Failed to generate SEO content."
+            const details: SeoErrorDetails | null = payload.errorDetails || payload.progressState?.errorDetails || null
+            if (!pausedByUserRef.current) {
+              setBannerError(errMsg)
+              setBannerErrorDetails(details)
+            }
+            if (payload.progressState) {
+              setLiveProgress({
+                ...payload.progressState,
+                errorDetails: payload.progressState.errorDetails || details,
+              })
+              if (Array.isArray(payload.progressState.streamLog)) {
+                setLiveStreamLog(payload.progressState.streamLog)
+              }
+            } else {
+              setLiveProgress((prev) =>
+                buildClientFailureFallback(
+                  prev,
+                  modelName,
+                  payload.errorCode || "PIPELINE_ERROR",
+                  errMsg,
+                  payload.failedStage || "gemini_processing",
+                  payload.safeToRetry !== false,
+                  details,
+                ),
+              )
+            }
+            await loadDashboardData({ skipProgressAttach: true })
+          }
         }
       }
-      await loadDashboardData({ skipProgressAttach: true })
+
+      if (!receivedTerminalEvent && !pausedByUserRef.current) {
+        const checked = await pollRunStatusOnce()
+        if (checked.status === "processing") {
+          setRunningDaily(true)
+          startPolling(checked.run?.id)
+          return
+        }
+        setRunningDaily(false)
+        setStreamingField(null)
+      }
     } catch (err: any) {
-      // Network interruption or client timeout: check live backend status BEFORE assuming failure or allowing retry!
-      const isTimeout = err?.name === "AbortError"
+      if (pausedByUserRef.current) {
+        setRunningDaily(false)
+        setStreamingField(null)
+        return
+      }
+
+      // Network interruption or client timeout: verify live DB state before reporting failure
       const checked = await pollRunStatusOnce()
       if (checked.status === "processing") {
         setRunningDaily(true)
@@ -440,16 +583,20 @@ export default function AdminSeoPage() {
 
       stopPolling()
       setRunningDaily(false)
-      autoSwitchOnFinishRef.current = false
+      setStreamingField(null)
+      const isTimeout = err?.name === "AbortError"
       const fallbackMsg = isTimeout
-        ? "Request timed out after 58s waiting for the server. Click Check Live Status to verify whether the draft finished before retrying."
-        : "Network interruption while contacting the SEO engine. Check live status before retrying."
+        ? "Stream stayed open past 62s. Click Check Live Status to confirm whether the draft finished before retrying."
+        : "Connection interrupted while streaming SEO content. Check live status or retry safely."
       setBannerError(fallbackMsg)
       setLiveProgress((prev) =>
         buildClientFailureFallback(prev, modelName, "NETWORK_OR_TIMEOUT", fallbackMsg, "gemini_processing", true),
       )
     } finally {
       clearTimeout(clientTimeout)
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null
+      }
     }
   }
 
@@ -713,9 +860,19 @@ export default function AdminSeoPage() {
               overview={overview}
               eligibleProducts={eligibleProducts}
               running={runningDaily}
-              hideFailedBanner={hideOverviewFailedBanner}
+              paused={paused}
+              busyAction={busyAction}
+              liveProgress={liveProgress}
+              liveStreamLog={liveStreamLog}
+              livePartialPayload={livePartialPayload}
+              streamingField={streamingField}
+              streamCharsReceived={streamCharsReceived}
               onRunTodaySeo={handleRunTodaySeo}
+              onPause={handlePause}
+              onRegenerate={() => void handleRegenerate()}
+              onSaveSeo={() => void handleApprove(undefined, "activate_ai")}
               onOpenReviewTab={() => setActiveTab("optimizer")}
+              onOpenHistoryTab={() => setActiveTab("history")}
               onOpenIntegrationsTab={() => setActiveTab("settings")}
             />
           )}

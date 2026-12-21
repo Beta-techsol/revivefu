@@ -29,9 +29,9 @@ export async function POST(request: NextRequest) {
 
     const configuredTimeout = Number(process.env.SEO_RUN_TIMEOUT_MS)
     const timeoutMs =
-      Number.isFinite(configuredTimeout) && configuredTimeout >= 12000 && configuredTimeout <= 58000
+      Number.isFinite(configuredTimeout) && configuredTimeout >= 25000 && configuredTimeout <= 58000
         ? configuredTimeout
-        : 52000
+        : 55000
 
     const result = await runDailySeoOptimization({
       adminEmail: auth.admin.email,

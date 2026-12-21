@@ -1,5 +1,10 @@
-import { GoogleGenAI, Type } from "@google/genai"
+import { GoogleGenAI } from "@google/genai"
 import { z } from "zod"
+import {
+  buildMasterSeoPromptPayload,
+  buildMasterSeoSystemInstruction,
+  buildMasterSeoUserPrompt,
+} from "./master-prompt"
 import { redactErrorMessage, sanitizeInternalPath, sanitizePlainText, sanitizeSeoHtml } from "./security"
 import { SEO_FIELD_LIMITS } from "./validation"
 import type { CatalogLinkContext } from "./keyword-research"
@@ -29,42 +34,42 @@ export interface GeminiModelOption {
 
 export const CURATED_FREE_TIER_MODELS: GeminiModelOption[] = [
   {
-    id: "gemini-4-hydrogen",
-    displayName: "Gemini 4 Hydrogen",
-    freeTierEligible: true,
-    tier: "free_tier",
-    availability: "unknown",
-    recommended: true,
-    supportsGenerateContent: true,
-    note: "Recommended free-tier model for structured SEO analysis and natural product copywriting.",
-  },
-  {
     id: "gemini-3.5-flash-lite",
     displayName: "Gemini 3.5 Flash Lite",
     freeTierEligible: true,
     tier: "free_tier",
-    availability: "unknown",
+    availability: "available",
     recommended: true,
     supportsGenerateContent: true,
-    note: "Fast, reliable lightweight free-tier model ideal for high-availability fallback.",
+    note: "Recommended default: fastest live-verified free-tier model for reliable streaming SEO generation.",
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    displayName: "Gemini 3.1 Flash Lite",
+    freeTierEligible: true,
+    tier: "free_tier",
+    availability: "available",
+    recommended: true,
+    supportsGenerateContent: true,
+    note: "Fast, reliable lightweight free-tier fallback for high-availability SEO generation.",
   },
   {
     id: "gemini-4-helium",
     displayName: "Gemini 4 Helium",
     freeTierEligible: true,
     tier: "free_tier",
-    availability: "unknown",
+    availability: "available",
     supportsGenerateContent: true,
-    note: "Fast free-tier compatible Gemini 4 Flash model for structured JSON SEO generation.",
+    note: "Fast free-tier compatible Gemini 4 model for structured JSON SEO generation.",
   },
   {
-    id: "gemini-helium",
-    displayName: "Gemini Helium",
+    id: "gemini-4-hydrogen",
+    displayName: "Gemini 4 Hydrogen",
     freeTierEligible: true,
     tier: "free_tier",
     availability: "unknown",
     supportsGenerateContent: true,
-    note: "General-purpose free-tier Flash model for balanced SEO metadata and copywriting.",
+    note: "Higher-depth free-tier model (may experience temporary high-demand 503 spikes).",
   },
   {
     id: "gemini-3.5-flash",
@@ -76,13 +81,13 @@ export const CURATED_FREE_TIER_MODELS: GeminiModelOption[] = [
     note: "Balanced free-tier Flash model suitable for structured SEO generation.",
   },
   {
-    id: "gemini-3.1-flash-lite",
-    displayName: "Gemini 3.1 Flash Lite",
+    id: "gemini-helium",
+    displayName: "Gemini Helium",
     freeTierEligible: true,
     tier: "free_tier",
     availability: "unknown",
     supportsGenerateContent: true,
-    note: "Lower-latency lightweight free-tier fallback for high-quota conservation.",
+    note: "General-purpose free-tier model for balanced SEO metadata and copywriting.",
   },
 ]
 
@@ -125,14 +130,10 @@ const NON_TEXT_SEO_MODEL_REGEX =
 
 const FREE_TIER_FALLBACK_PRIORITY = [
   "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
   "gemini-4-helium",
-  "gemini-helium",
   "gemini-4-hydrogen",
   "gemini-3.5-flash",
-  "gemini-3.1-flash-lite",
-  "gemini-3.6-flash",
-  "gemini-3.7-flash",
-  "gemini-3.8-flash",
   "gemma-4-26b-a4b-it",
   "gemma-4-31b-it",
 ]
@@ -463,7 +464,7 @@ export async function listVerifiedGeminiModels(options?: { refresh?: boolean }):
 export function buildModelFallbackChain(primaryModel: string, maxModels = 5): string[] {
   const cleanPrimary = normalizeModelId(primaryModel)
   const check = isAllowedGeminiModel(cleanPrimary)
-  const start = check.allowed ? cleanPrimary : "gemini-4-hydrogen"
+  const start = check.allowed ? cleanPrimary : "gemini-3.5-flash-lite"
 
   const dynamicFreeIds = (globalForGemini.__reviveGeminiModelCatalog?.models || [])
     .filter((m) => m.tier === "free_tier" && m.supportsGenerateContent && !NON_TEXT_SEO_MODEL_REGEX.test(m.id))
@@ -511,6 +512,9 @@ const generatedPayloadSchema = z.object({
   descriptionHtml: z.string().trim().max(SEO_FIELD_LIMITS.descriptionHtml),
   shouldRewriteDescription: z.boolean(),
   descriptionRewriteReason: z.string().trim().min(2).max(SEO_FIELD_LIMITS.descriptionRewriteReason),
+  suggestedSlug: z.string().trim().max(220).optional().default(""),
+  features: z.array(z.string().trim().min(2).max(300)).max(12).optional().default([]),
+  benefits: z.array(z.string().trim().min(2).max(350)).max(10).optional().default([]),
   ogTitle: z.string().trim().max(SEO_FIELD_LIMITS.ogTitle).optional().default(""),
   ogDescription: z.string().trim().max(SEO_FIELD_LIMITS.ogDescription).optional().default(""),
   twitterTitle: z.string().trim().max(SEO_FIELD_LIMITS.twitterTitle).optional().default(""),
@@ -592,6 +596,14 @@ const categoryPayloadSchema = z.object({
   editorialNotes: z.string().trim().min(2).max(SEO_FIELD_LIMITS.editorialNotes),
 })
 
+export interface GeminiContentDelta {
+  model: string
+  activeField: string | null
+  partialPayload: Partial<GeneratedSeoPayload>
+  charsReceived: number
+  elapsedMs: number
+}
+
 export interface GeminiGenerationHooks {
   onPromptPrepared?: (modelToUse: string) => Promise<void> | void
   onRequestSent?: (modelToUse: string, attempt: number, maxAttempts: number) => Promise<void> | void
@@ -612,6 +624,7 @@ export interface GeminiGenerationHooks {
     errorCode: GeminiErrorCode
   }) => Promise<void> | void
   onAttemptFailed?: (record: GeminiAttemptRecord) => Promise<void> | void
+  onContentDelta?: (delta: GeminiContentDelta) => Promise<void> | void
   onResponseReceived?: (modelUsed: string) => Promise<void> | void
   onValidating?: (modelUsed: string) => Promise<void> | void
 }
@@ -703,6 +716,344 @@ function computeBackoffWithJitter(retryIndex: number, maxAllowedMs: number): num
   return Math.min(maxAllowedMs, base + jitter)
 }
 
+function decodeJsonStringFragment(fragment: string): string {
+  let out = ""
+  for (let i = 0; i < fragment.length; i++) {
+    const ch = fragment[i]
+    if (ch !== "\\") {
+      out += ch
+      continue
+    }
+    if (i + 1 >= fragment.length) break
+    const next = fragment[i + 1]
+    if (next === '"') {
+      out += '"'
+      i++
+    } else if (next === "\\") {
+      out += "\\"
+      i++
+    } else if (next === "/") {
+      out += "/"
+      i++
+    } else if (next === "n") {
+      out += "\n"
+      i++
+    } else if (next === "r") {
+      out += "\r"
+      i++
+    } else if (next === "t") {
+      out += "\t"
+      i++
+    } else if (next === "b") {
+      out += "\b"
+      i++
+    } else if (next === "f") {
+      out += "\f"
+      i++
+    } else if (next === "u") {
+      const hex = fragment.slice(i + 2, i + 6)
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        out += String.fromCharCode(parseInt(hex, 16))
+        i += 5
+      } else {
+        break
+      }
+    } else {
+      out += next
+      i++
+    }
+  }
+  return out
+}
+
+const STREAM_STRING_FIELDS = [
+  "seoTitle",
+  "metaDescription",
+  "focusKeyword",
+  "suggestedSlug",
+  "searchIntent",
+  "shortDescription",
+  "descriptionHtml",
+  "descriptionRewriteReason",
+  "ogTitle",
+  "ogDescription",
+  "twitterTitle",
+  "twitterDescription",
+  "editorialNotes",
+] as const
+
+const STREAM_STRING_ARRAY_FIELDS = [
+  "secondaryKeywords",
+  "longTailKeywords",
+  "semanticKeywords",
+  "entities",
+  "userQuestions",
+  "relatedSearchTerms",
+  "intentGaps",
+  "features",
+  "benefits",
+] as const
+
+function extractRawJsonStringField(
+  rawText: string,
+  field: string,
+): { value: string; complete: boolean } | null {
+  const keyNeedle = `"${field}"`
+  let searchFrom = 0
+  while (searchFrom < rawText.length) {
+    const idx = rawText.indexOf(keyNeedle, searchFrom)
+    if (idx === -1) return null
+    let cursor = idx + keyNeedle.length
+    while (cursor < rawText.length && /\s/.test(rawText[cursor])) cursor++
+    if (rawText[cursor] !== ":") {
+      searchFrom = idx + keyNeedle.length
+      continue
+    }
+    cursor++
+    while (cursor < rawText.length && /\s/.test(rawText[cursor])) cursor++
+    if (rawText[cursor] !== '"') return null
+    cursor++
+    let i = cursor
+    let escaped = false
+    while (i < rawText.length) {
+      const ch = rawText[i]
+      if (escaped) {
+        escaped = false
+      } else if (ch === "\\") {
+        escaped = true
+      } else if (ch === '"') {
+        return {
+          value: decodeJsonStringFragment(rawText.slice(cursor, i)),
+          complete: true,
+        }
+      }
+      i++
+    }
+    return {
+      value: decodeJsonStringFragment(rawText.slice(cursor)),
+      complete: false,
+    }
+  }
+  return null
+}
+
+function extractRawJsonStringArrayField(rawText: string, field: string): { items: string[]; complete: boolean } | null {
+  const keyNeedle = `"${field}"`
+  const idx = rawText.indexOf(keyNeedle)
+  if (idx === -1) return null
+  let cursor = idx + keyNeedle.length
+  while (cursor < rawText.length && /\s/.test(rawText[cursor])) cursor++
+  if (rawText[cursor] !== ":") return null
+  cursor++
+  while (cursor < rawText.length && /\s/.test(rawText[cursor])) cursor++
+  if (rawText[cursor] !== "[") return null
+  cursor++
+
+  const items: string[] = []
+  let i = cursor
+  let complete = false
+  while (i < rawText.length) {
+    while (i < rawText.length && /[\s,]/.test(rawText[i])) i++
+    if (i >= rawText.length) break
+    if (rawText[i] === "]") {
+      complete = true
+      break
+    }
+    if (rawText[i] !== '"') break
+    i++
+    const start = i
+    let escaped = false
+    let closed = false
+    while (i < rawText.length) {
+      const ch = rawText[i]
+      if (escaped) {
+        escaped = false
+      } else if (ch === "\\") {
+        escaped = true
+      } else if (ch === '"') {
+        const val = decodeJsonStringFragment(rawText.slice(start, i)).trim()
+        if (val) items.push(val)
+        i++
+        closed = true
+        break
+      }
+      i++
+    }
+    if (!closed) {
+      const partial = decodeJsonStringFragment(rawText.slice(start)).trim()
+      if (partial) items.push(partial)
+      break
+    }
+  }
+  return items.length > 0 || complete ? { items, complete } : null
+}
+
+function extractRawJsonObjectArrayField<T>(rawText: string, field: string): { items: T[]; complete: boolean } | null {
+  const keyNeedle = `"${field}"`
+  const idx = rawText.indexOf(keyNeedle)
+  if (idx === -1) return null
+  let cursor = idx + keyNeedle.length
+  while (cursor < rawText.length && /\s/.test(rawText[cursor])) cursor++
+  if (rawText[cursor] !== ":") return null
+  cursor++
+  while (cursor < rawText.length && /\s/.test(rawText[cursor])) cursor++
+  if (rawText[cursor] !== "[") return null
+  cursor++
+
+  const items: T[] = []
+  let i = cursor
+  let complete = false
+  while (i < rawText.length) {
+    while (i < rawText.length && /[\s,]/.test(rawText[i])) i++
+    if (i >= rawText.length) break
+    if (rawText[i] === "]") {
+      complete = true
+      break
+    }
+    if (rawText[i] !== "{") break
+    const objStart = i
+    let depth = 0
+    let inStr = false
+    let escaped = false
+    let closed = false
+    while (i < rawText.length) {
+      const ch = rawText[i]
+      if (inStr) {
+        if (escaped) escaped = false
+        else if (ch === "\\") escaped = true
+        else if (ch === '"') inStr = false
+      } else {
+        if (ch === '"') inStr = true
+        else if (ch === "{") depth++
+        else if (ch === "}") {
+          depth--
+          if (depth === 0) {
+            const snippet = rawText.slice(objStart, i + 1)
+            try {
+              items.push(JSON.parse(snippet) as T)
+            } catch {
+              // ignore incomplete object
+            }
+            i++
+            closed = true
+            break
+          }
+        }
+      }
+      i++
+    }
+    if (!closed) break
+  }
+  return items.length > 0 || complete ? { items, complete } : null
+}
+
+export function extractPartialSeoJson(rawText: string): {
+  partialPayload: Partial<GeneratedSeoPayload>
+  activeField: string | null
+} {
+  const partial: Partial<GeneratedSeoPayload> = {}
+  let activeField: string | null = null
+
+  for (const field of STREAM_STRING_FIELDS) {
+    const res = extractRawJsonStringField(rawText, field)
+    if (res) {
+      if (field === "descriptionHtml") {
+        partial[field] = res.complete ? sanitizeSeoHtml(res.value) : res.value
+      } else {
+        ;(partial as Record<string, unknown>)[field] = res.value
+      }
+      if (!res.complete) activeField = field
+    }
+  }
+
+  for (const field of STREAM_STRING_ARRAY_FIELDS) {
+    const res = extractRawJsonStringArrayField(rawText, field)
+    if (res) {
+      ;(partial as Record<string, unknown>)[field] = res.items
+      if (!res.complete && !activeField) activeField = field
+    }
+  }
+
+  const faqsRes = extractRawJsonObjectArrayField<{ question?: string; answer?: string }>(rawText, "faqs")
+  if (faqsRes && faqsRes.items.length > 0) {
+    partial.faqs = faqsRes.items
+      .filter((f) => typeof f.question === "string" && typeof f.answer === "string")
+      .map((f) => ({ question: String(f.question), answer: String(f.answer) }))
+    if (!faqsRes.complete && !activeField) activeField = "faqs"
+  }
+
+  const altsRes = extractRawJsonObjectArrayField<{
+    imageUrl?: string
+    altText?: string
+    title?: string
+    description?: string
+  }>(rawText, "imageAltTexts")
+  if (altsRes && altsRes.items.length > 0) {
+    partial.imageAltTexts = altsRes.items
+      .filter((a) => typeof a.imageUrl === "string" && typeof a.altText === "string")
+      .map((a) => ({
+        imageUrl: String(a.imageUrl),
+        altText: String(a.altText),
+        title: typeof a.title === "string" ? a.title : "",
+        description: typeof a.description === "string" ? a.description : "",
+      }))
+    if (!altsRes.complete && !activeField) activeField = "imageAltTexts"
+  }
+
+  const linksRes = extractRawJsonObjectArrayField<{
+    targetType?: "category" | "product" | "blog"
+    targetId?: string
+    targetTitle?: string
+    targetUrl?: string
+    anchorText?: string
+    relevanceReason?: string
+  }>(rawText, "internalLinks")
+  if (linksRes && linksRes.items.length > 0) {
+    partial.internalLinks = linksRes.items
+      .filter((l) => typeof l.targetUrl === "string" && typeof l.anchorText === "string")
+      .map((l) => ({
+        targetType: l.targetType === "category" || l.targetType === "blog" ? l.targetType : "product",
+        targetId: String(l.targetId || ""),
+        targetTitle: String(l.targetTitle || l.anchorText || ""),
+        targetUrl: String(l.targetUrl || ""),
+        anchorText: String(l.anchorText || ""),
+        relevanceReason: String(l.relevanceReason || ""),
+      }))
+    if (!linksRes.complete && !activeField) activeField = "internalLinks"
+  }
+
+  if (!activeField && rawText.length > 0) {
+    const keyMatches = Array.from(rawText.matchAll(/"([a-zA-Z0-9_]+)"\s*:/g))
+    if (keyMatches.length > 0) {
+      activeField = keyMatches[keyMatches.length - 1][1]
+    }
+  }
+
+  return { partialPayload: partial, activeField }
+}
+
+function getGenerationConfigForModel(model: string): Record<string, unknown> | undefined {
+  const normalized = normalizeModelId(model)
+  // Live-verified: gemini-3.5-flash-lite and gemma-* are fastest and most reliable when thinking_level is omitted.
+  if (normalized === "gemini-3.5-flash-lite" || /^gemma-/i.test(normalized)) {
+    return undefined
+  }
+  if (
+    normalized === "gemini-4-helium" ||
+    normalized === "gemini-4-hydrogen" ||
+    normalized === "gemini-helium" ||
+    normalized === "gemini-3.5-flash" ||
+    normalized === "gemini-3.1-flash-lite"
+  ) {
+    return { thinking_level: "low" }
+  }
+  return undefined
+}
+
+function isUserAbort(signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted)
+}
+
 async function executeGeminiJsonWithFallback<T>(params: {
   ai: GoogleGenAI
   primaryModel: string
@@ -714,6 +1065,8 @@ async function executeGeminiJsonWithFallback<T>(params: {
   hooks?: GeminiGenerationHooks
   allowSchemaFallback?: boolean
   fallbackModelsOverride?: string[]
+  enablePartialStream?: boolean
+  abortSignal?: AbortSignal
 }): Promise<{
   data: T
   modelUsed: string
@@ -722,8 +1075,13 @@ async function executeGeminiJsonWithFallback<T>(params: {
   fallbackReason: string | null
   attemptsCount: number
 }> {
-  const { ai, primaryModel, contents, systemInstruction, responseSchema, validator, hooks } = params
-  const deadlineAt = Date.now() + Math.max(8000, params.timeoutMs)
+  const { ai, primaryModel, contents, systemInstruction, responseSchema, validator, hooks, abortSignal } = params
+  const configuredBudgetMs = Math.max(25000, params.timeoutMs)
+  const deadlineAt = Date.now() + configuredBudgetMs
+
+  const envFirstTokenMs = Number(process.env.GEMINI_FIRST_TOKEN_TIMEOUT_MS) || 0
+  const envIdleChunkMs = Number(process.env.GEMINI_IDLE_CHUNK_TIMEOUT_MS) || 0
+  const envHardAttemptMs = Number(process.env.GEMINI_ATTEMPT_TIMEOUT_MS) || 0
 
   const chain = params.fallbackModelsOverride?.length
     ? params.fallbackModelsOverride.map(normalizeModelId).filter(Boolean)
@@ -737,19 +1095,39 @@ async function executeGeminiJsonWithFallback<T>(params: {
   let lastError: GeminiStageError | null = null
 
   for (let mIdx = 0; mIdx < chain.length; mIdx++) {
+    if (isUserAbort(abortSignal)) {
+      throw new GeminiStageError("Generation paused by admin.", "GEMINI_TIMEOUT", false, {
+        retryable: false,
+        fallbackEligible: false,
+        triedModels,
+        fallbackActivated,
+        fallbackReason,
+      })
+    }
+
     const model = chain[mIdx]
     const isGemma = /^gemma-/i.test(model)
     const maxAttemptsForThisModel = mIdx === 0 ? 2 : 1
 
     for (let localAttempt = 0; localAttempt < maxAttemptsForThisModel; localAttempt++) {
+      if (isUserAbort(abortSignal)) {
+        throw new GeminiStageError("Generation paused by admin.", "GEMINI_TIMEOUT", false, {
+          retryable: false,
+          fallbackEligible: false,
+          triedModels,
+          fallbackActivated,
+          fallbackReason,
+        })
+      }
       if (totalAttempts >= maxTotalAttempts) break
 
       const remainingMs = deadlineAt - Date.now()
-      if (remainingMs < 4000) {
+      // Never start a model attempt with less than 10s remaining — avoids choking healthy models with a 4.5s timeout.
+      if (remainingMs < 10000) {
         lastError =
           lastError ||
           new GeminiStageError(
-            "Gemini execution budget reached before receiving a valid response. Safe to retry.",
+            "Insufficient time budget remaining for another Gemini attempt. Safe to retry.",
             "GEMINI_TIMEOUT",
             false,
           )
@@ -773,50 +1151,169 @@ async function executeGeminiJsonWithFallback<T>(params: {
 
       totalAttempts++
       const attemptStart = Date.now()
-      const modelsLeft = Math.max(1, chain.length - mIdx)
-      const fairShare = Math.floor(remainingMs / Math.min(modelsLeft, 2))
-      const perAttemptTimeoutMs = Math.max(4500, Math.min(20000, fairShare, remainingMs - 1000))
+      const firstTokenTimeoutMs = Math.min(
+        remainingMs - 2000,
+        envFirstTokenMs > 0 ? envFirstTokenMs : mIdx === 0 ? 22000 : 18000,
+      )
+      const idleChunkTimeoutMs = envIdleChunkMs > 0 ? envIdleChunkMs : 15000
+      const hardAttemptTimeoutMs = Math.min(
+        remainingMs - 1000,
+        envHardAttemptMs > 0 ? envHardAttemptMs : mIdx === 0 ? 45000 : 32000,
+      )
 
       await hooks?.onRequestSent?.(model, totalAttempts, maxTotalAttempts)
 
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+      const attemptController = new AbortController()
+      const forwardAbort = () => attemptController.abort(abortSignal?.reason || new Error("paused"))
+      if (abortSignal) {
+        if (abortSignal.aborted) forwardAbort()
+        else abortSignal.addEventListener("abort", forwardAbort, { once: true })
+      }
+
+      let timeoutReason: "ttfb" | "idle" | "hard" | null = null
+      let firstTokenTimer: ReturnType<typeof setTimeout> | undefined
+      let idleTimer: ReturnType<typeof setTimeout> | undefined
+      let hardTimer: ReturnType<typeof setTimeout> | undefined
+
+      const clearAllTimers = () => {
+        if (firstTokenTimer) {
+          clearTimeout(firstTokenTimer)
+          firstTokenTimer = undefined
+        }
+        if (idleTimer) {
+          clearTimeout(idleTimer)
+          idleTimer = undefined
+        }
+        if (hardTimer) {
+          clearTimeout(hardTimer)
+          hardTimer = undefined
+        }
+      }
+
+      const armIdleTimer = () => {
+        if (idleTimer) clearTimeout(idleTimer)
+        idleTimer = setTimeout(() => {
+          timeoutReason = "idle"
+          attemptController.abort(new Error("idle_timeout"))
+        }, idleChunkTimeoutMs)
+      }
+
+      let rawText = ""
+      let receivedAnyChunk = false
+      let lastDeltaEmitAt = 0
+
       try {
-        const generateConfig: Record<string, unknown> = {
-          systemInstruction,
-          responseMimeType: "application/json",
+        const useStrictSchema = !isGemma || params.allowSchemaFallback === false
+        const responseFormat: Record<string, unknown> = useStrictSchema
+          ? {
+              type: "text",
+              mime_type: "application/json",
+              schema: responseSchema,
+            }
+          : {
+              type: "text",
+              mime_type: "application/json",
+            }
+
+        const effectiveContents = useStrictSchema
+          ? contents
+          : `${contents}\n\nIMPORTANT: Return ONLY a single valid JSON object matching every required key, with no markdown fences or extra text.`
+
+        const generationConfig = getGenerationConfigForModel(model)
+
+        firstTokenTimer = setTimeout(() => {
+          timeoutReason = "ttfb"
+          attemptController.abort(new Error("ttfb_timeout"))
+        }, firstTokenTimeoutMs)
+
+        hardTimer = setTimeout(() => {
+          timeoutReason = "hard"
+          attemptController.abort(new Error("hard_timeout"))
+        }, hardAttemptTimeoutMs)
+
+        const streamPromise = ai.interactions.create(
+          {
+            model,
+            input: effectiveContents,
+            system_instruction: systemInstruction,
+            response_format: responseFormat as never,
+            ...(generationConfig ? { generation_config: generationConfig as never } : {}),
+            stream: true,
+            store: false,
+          } as never,
+          { signal: attemptController.signal } as never,
+        )
+
+        const stream = (await streamPromise) as unknown as AsyncIterable<Record<string, unknown>>
+
+        for await (const event of stream) {
+          if (isUserAbort(abortSignal)) {
+            throw new GeminiStageError("Generation paused by admin.", "GEMINI_TIMEOUT", false, {
+              retryable: false,
+              fallbackEligible: false,
+            })
+          }
+
+          const eventType = typeof event?.event_type === "string" ? event.event_type : ""
+          if (eventType === "error") {
+            const errObj = event?.error as { message?: string; status?: number; code?: number } | undefined
+            const e = new Error(errObj?.message || "Gemini stream reported an error.") as Error & {
+              status?: number
+              code?: number
+            }
+            if (errObj?.status) e.status = errObj.status
+            if (errObj?.code) e.code = errObj.code
+            throw e
+          }
+
+          const delta = event?.delta as { type?: string; text?: string } | undefined
+          if (
+            (eventType === "step.delta" || eventType === "content.delta") &&
+            delta?.type === "text" &&
+            typeof delta.text === "string" &&
+            delta.text.length > 0
+          ) {
+            if (!receivedAnyChunk) {
+              receivedAnyChunk = true
+              if (firstTokenTimer) {
+                clearTimeout(firstTokenTimer)
+                firstTokenTimer = undefined
+              }
+            }
+            armIdleTimer()
+            rawText += delta.text
+
+            const now = Date.now()
+            if (params.enablePartialStream && hooks?.onContentDelta && now - lastDeltaEmitAt >= 150) {
+              lastDeltaEmitAt = now
+              const extracted = extractPartialSeoJson(rawText)
+              await hooks.onContentDelta({
+                model,
+                activeField: extracted.activeField,
+                partialPayload: extracted.partialPayload,
+                charsReceived: rawText.length,
+                elapsedMs: Math.max(1, now - attemptStart),
+              })
+            }
+          }
         }
-        if (!isGemma || params.allowSchemaFallback === false) {
-          generateConfig.responseSchema = responseSchema
+
+        clearAllTimers()
+
+        if (params.enablePartialStream && hooks?.onContentDelta && rawText.length > 0) {
+          const extracted = extractPartialSeoJson(rawText)
+          await hooks.onContentDelta({
+            model,
+            activeField: null,
+            partialPayload: extracted.partialPayload,
+            charsReceived: rawText.length,
+            elapsedMs: Math.max(1, Date.now() - attemptStart),
+          })
         }
 
-        const effectiveContents = isGemma
-          ? `${contents}\n\nIMPORTANT: Return ONLY a single valid JSON object matching every required key in the schema above, with no markdown fences or extra text.`
-          : contents
-
-        const generatePromise = ai.models.generateContent({
-          model,
-          contents: effectiveContents,
-          config: generateConfig,
-        })
-
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(
-              new GeminiStageError(
-                `Gemini model '${model}' did not respond within ${Math.round(perAttemptTimeoutMs / 1000)}s.`,
-                "GEMINI_TIMEOUT",
-                false,
-                { retryable: false, fallbackEligible: true },
-              ),
-            )
-          }, perAttemptTimeoutMs)
-        })
-
-        const response = await Promise.race([generatePromise, timeoutPromise])
-        const responseText = response.text
         await hooks?.onResponseReceived?.(model)
 
-        if (!responseText || !responseText.trim()) {
+        if (!rawText || !rawText.trim()) {
           throw new GeminiStageError(
             `Gemini model '${model}' returned an empty response.`,
             "GEMINI_INVALID_JSON",
@@ -825,7 +1322,7 @@ async function executeGeminiJsonWithFallback<T>(params: {
           )
         }
 
-        const cleanJsonText = responseText
+        const cleanJsonText = rawText
           .trim()
           .replace(/^```(?:json)?\s*/i, "")
           .replace(/\s*```$/i, "")
@@ -872,7 +1369,44 @@ async function executeGeminiJsonWithFallback<T>(params: {
           attemptsCount: totalAttempts,
         }
       } catch (rawErr) {
-        const classified = classifyGeminiError(rawErr, model)
+        clearAllTimers()
+
+        if (isUserAbort(abortSignal)) {
+          throw new GeminiStageError("Generation paused by admin.", "GEMINI_TIMEOUT", false, {
+            retryable: false,
+            fallbackEligible: false,
+            triedModels,
+            fallbackActivated,
+            fallbackReason,
+          })
+        }
+
+        let classified: GeminiStageError
+        if (timeoutReason === "ttfb") {
+          classified = new GeminiStageError(
+            `Gemini model '${model}' did not start streaming within ${Math.round(firstTokenTimeoutMs / 1000)}s.`,
+            "GEMINI_TIMEOUT",
+            false,
+            { retryable: false, fallbackEligible: true },
+          )
+        } else if (timeoutReason === "idle") {
+          classified = new GeminiStageError(
+            `Gemini model '${model}' stopped streaming for ${Math.round(idleChunkTimeoutMs / 1000)}s.`,
+            "GEMINI_TIMEOUT",
+            false,
+            { retryable: false, fallbackEligible: true },
+          )
+        } else if (timeoutReason === "hard") {
+          classified = new GeminiStageError(
+            `Gemini model '${model}' exceeded the ${Math.round(hardAttemptTimeoutMs / 1000)}s generation window.`,
+            "GEMINI_TIMEOUT",
+            false,
+            { retryable: false, fallbackEligible: true },
+          )
+        } else {
+          classified = classifyGeminiError(rawErr, model)
+        }
+
         lastError = classified
         const record: GeminiAttemptRecord = {
           model,
@@ -899,10 +1433,10 @@ async function executeGeminiJsonWithFallback<T>(params: {
           classified.retryable &&
           localAttempt + 1 < maxAttemptsForThisModel &&
           totalAttempts < maxTotalAttempts &&
-          deadlineAt - Date.now() > 6000
+          deadlineAt - Date.now() > 14000
 
         if (canRetrySameModel) {
-          const delayMs = computeBackoffWithJitter(localAttempt, Math.min(2500, deadlineAt - Date.now() - 4500))
+          const delayMs = computeBackoffWithJitter(localAttempt, Math.min(2500, deadlineAt - Date.now() - 11000))
           await hooks?.onRetry?.({
             model,
             attempt: totalAttempts + 1,
@@ -925,7 +1459,10 @@ async function executeGeminiJsonWithFallback<T>(params: {
         }
         break
       } finally {
-        if (timeoutHandle) clearTimeout(timeoutHandle)
+        clearAllTimers()
+        if (abortSignal) {
+          abortSignal.removeEventListener("abort", forwardAbort)
+        }
       }
     }
   }
@@ -953,6 +1490,7 @@ export async function generateProductSeoWithGemini(params: {
   timeoutMs?: number
   hooks?: GeminiGenerationHooks
   fallbackModelsOverride?: string[]
+  abortSignal?: AbortSignal
 }): Promise<{
   payload: GeneratedSeoPayload
   modelUsed: string
@@ -961,13 +1499,13 @@ export async function generateProductSeoWithGemini(params: {
   fallbackReason: string | null
   attemptsCount: number
 }> {
-  const { product, research, linkContext, settings, hooks } = params
+  const { product, research, linkContext, settings, hooks, abortSignal } = params
 
   const modelCheck = isAllowedGeminiModel(settings.geminiModel)
-  const modelToUse = modelCheck.allowed ? normalizeModelId(settings.geminiModel) : "gemini-4-hydrogen"
+  const modelToUse = modelCheck.allowed ? normalizeModelId(settings.geminiModel) : "gemini-3.5-flash-lite"
   const timeoutMs = Math.max(
-    10000,
-    params.timeoutMs ?? (Number(process.env.GEMINI_REQUEST_TIMEOUT_MS) || 46000),
+    25000,
+    params.timeoutMs ?? (Number(process.env.GEMINI_REQUEST_TIMEOUT_MS) || 55000),
   )
 
   const ai = getGeminiClient()
@@ -982,144 +1520,89 @@ export async function generateProductSeoWithGemini(params: {
   const isFlagship =
     Number(product.price || 0) >= 75000 &&
     Boolean(product.material || product.color || product.dimensions)
-  const targetWordRange = isFlagship ? "650-950 words" : "420-680 words"
+  const targetWordRange = isFlagship ? "650-950 words" : "450-720 words"
 
-  const systemInstruction = `You are a senior Pakistani ecommerce SEO strategist and human furniture specialist for Revive Furniture (revivefurniture.pk, based in Lahore, delivering across Pakistan).
+  const systemInstruction = buildMasterSeoSystemInstruction({
+    targetWordRange,
+    includeBrandInTitle: settings.includeBrandInTitle,
+    brandVoiceNotes: settings.brandVoiceNotes,
+  })
 
-STRICT ACCURACY & HUMAN WRITING RULES:
-1. Write natural, practical, warm furniture copy with varied sentence structure.
-2. NEVER use robotic AI clichés ("elevate your space", "look no further", "game-changer", "in today's fast-paced world", "seamlessly blends", "testament to", "redefine your workspace", "must-have").
-3. STRICT ANTI-HALLUCINATION: NEVER invent dimensions, wood types, materials, colors, load capacity, warranty years, delivery timelines, return policies, or star ratings unless explicitly present in the INPUT DATA. If a spec says "Not specified in database", omit that detail cleanly and note the missing database attribute in editorialNotes.
-4. Target SEO title ~50-60 characters and Meta description ~140-160 characters; craft tailored Open Graph and Twitter titles/descriptions.
-5. shortDescription: write ~50-90 concise words summarizing real buyer benefits and known specs.
-6. descriptionHtml: write rich, scannable long-form copy (${targetWordRange}) using <h2>, <h3>, <p>, <ul>, <li>, <strong> covering Introduction, Design & Comfort, Confirmed Materials & Finish, Ideal Home/Office Applications in Pakistan, and Care Guidance (include Specifications section ONLY with real supplied specs).
-7. Generate 5-8 genuine customer FAQs strictly grounded in supplied specs and general furniture care (never invent warranty or shipping promises).
-8. Generate unique, descriptive Image ALT Text, Image Title, and Image Description for EVERY exact imageUrl supplied.
-9. Choose internalLinks strictly from the exact verified allowedInternalLinkTargets URLs provided (categories use /category/<slug>, products /product/<slug>, blogs /blog/<slug>).`
-
-  const promptPayload = {
-    product: {
-      name: product.name,
-      slug: product.slug,
-      sku: product.sku,
-      pricePkr: product.price,
-      comparePricePkr: product.comparePrice,
-      category: product.categoryName,
-      allCategories: product.allCategories.map((c) => c.name),
-      roomType: product.roomType,
-      brand: product.brand || "Revive Furniture",
-      material: product.material || "Not specified in database",
-      color: product.color || "Not specified in database",
-      dimensions: product.dimensions || "Not specified in database",
-      stockStatus: product.stockQuantity > 0 || product.continueSelling ? "In Stock" : "Out of Stock",
-      currentSeoTitle: product.seoTitle || "(none)",
-      currentMetaDescription: product.metaDescription || "(none)",
-      currentShortDescription: product.shortDescription || "(none)",
-      currentDescription: product.description || "(none)",
-      images: product.images,
-    },
-    researchSignals: {
-      insufficientGscData: research.insufficientGscData,
-      serpStatus: research.serpStatus,
-      serpNote: research.serpNote,
-      gscTopQueries: research.gscData.topQueries.slice(0, 10),
-      gscSiteOfficeQueries: research.gscData.siteOfficeQueries.slice(0, 10),
-      ga4OrganicSessions: research.ga4Data.available ? research.ga4Data.organicSessions : null,
-      autocompleteSuggestionsPk: research.autocompleteSuggestions.slice(0, 12),
-      competitorInsights: research.competitorInsights,
-      marketOpportunityNotes: research.marketOpportunityNotes,
-    },
-    allowedInternalLinkTargets: {
-      categories: linkContext.officeCategories.map((c) => ({
-        targetType: "category",
-        targetId: c.id,
-        title: c.name,
-        url: `/category/${c.slug}`,
-      })),
-      relatedProducts: linkContext.relatedProducts.map((p) => ({
-        targetType: "product",
-        targetId: p.id,
-        title: p.name,
-        url: `/product/${p.slug}`,
-      })),
-      blogPosts: linkContext.relevantBlogs.map((b) => ({
-        targetType: "blog",
-        targetId: b.id,
-        title: b.title,
-        url: `/blog/${b.slug}`,
-      })),
-    },
-    editorialPreferences: {
-      includeBrandInTitle: settings.includeBrandInTitle,
-      brandVoiceNotes: settings.brandVoiceNotes,
-      isFlagshipLongForm: isFlagship,
-    },
-  }
+  const promptPayload = buildMasterSeoPromptPayload({
+    product,
+    research,
+    linkContext,
+    settings,
+    isFlagship,
+  })
 
   await hooks?.onPromptPrepared?.(modelToUse)
 
   const productSchema = {
-    type: Type.OBJECT,
+    type: "object",
     properties: {
-      seoTitle: { type: Type.STRING },
-      metaDescription: { type: Type.STRING },
-      focusKeyword: { type: Type.STRING },
-      secondaryKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-      longTailKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-      semanticKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-      searchIntent: { type: Type.STRING },
-      entities: { type: Type.ARRAY, items: { type: Type.STRING } },
-      userQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-      relatedSearchTerms: { type: Type.ARRAY, items: { type: Type.STRING } },
-      intentGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
-      shortDescription: { type: Type.STRING },
-      descriptionHtml: { type: Type.STRING },
-      shouldRewriteDescription: { type: Type.BOOLEAN },
-      descriptionRewriteReason: { type: Type.STRING },
-      ogTitle: { type: Type.STRING },
-      ogDescription: { type: Type.STRING },
-      twitterTitle: { type: Type.STRING },
-      twitterDescription: { type: Type.STRING },
+      seoTitle: { type: "string" },
+      metaDescription: { type: "string" },
+      focusKeyword: { type: "string" },
+      secondaryKeywords: { type: "array", items: { type: "string" } },
+      longTailKeywords: { type: "array", items: { type: "string" } },
+      semanticKeywords: { type: "array", items: { type: "string" } },
+      suggestedSlug: { type: "string" },
+      searchIntent: { type: "string" },
+      entities: { type: "array", items: { type: "string" } },
+      userQuestions: { type: "array", items: { type: "string" } },
+      relatedSearchTerms: { type: "array", items: { type: "string" } },
+      intentGaps: { type: "array", items: { type: "string" } },
+      shortDescription: { type: "string" },
+      descriptionHtml: { type: "string" },
+      features: { type: "array", items: { type: "string" } },
+      benefits: { type: "array", items: { type: "string" } },
+      shouldRewriteDescription: { type: "boolean" },
+      descriptionRewriteReason: { type: "string" },
+      ogTitle: { type: "string" },
+      ogDescription: { type: "string" },
+      twitterTitle: { type: "string" },
+      twitterDescription: { type: "string" },
       imageAltTexts: {
-        type: Type.ARRAY,
+        type: "array",
         items: {
-          type: Type.OBJECT,
+          type: "object",
           properties: {
-            imageUrl: { type: Type.STRING },
-            altText: { type: Type.STRING },
-            title: { type: Type.STRING },
-            description: { type: Type.STRING },
+            imageUrl: { type: "string" },
+            altText: { type: "string" },
+            title: { type: "string" },
+            description: { type: "string" },
           },
           required: ["imageUrl", "altText", "title", "description"],
         },
       },
       faqs: {
-        type: Type.ARRAY,
+        type: "array",
         items: {
-          type: Type.OBJECT,
+          type: "object",
           properties: {
-            question: { type: Type.STRING },
-            answer: { type: Type.STRING },
+            question: { type: "string" },
+            answer: { type: "string" },
           },
           required: ["question", "answer"],
         },
       },
       internalLinks: {
-        type: Type.ARRAY,
+        type: "array",
         items: {
-          type: Type.OBJECT,
+          type: "object",
           properties: {
-            targetType: { type: Type.STRING },
-            targetId: { type: Type.STRING },
-            targetTitle: { type: Type.STRING },
-            targetUrl: { type: Type.STRING },
-            anchorText: { type: Type.STRING },
-            relevanceReason: { type: Type.STRING },
+            targetType: { type: "string" },
+            targetId: { type: "string" },
+            targetTitle: { type: "string" },
+            targetUrl: { type: "string" },
+            anchorText: { type: "string" },
+            relevanceReason: { type: "string" },
           },
           required: ["targetType", "targetId", "targetTitle", "targetUrl", "anchorText", "relevanceReason"],
         },
       },
-      editorialNotes: { type: Type.STRING },
+      editorialNotes: { type: "string" },
     },
     required: [
       "seoTitle",
@@ -1128,6 +1611,7 @@ STRICT ACCURACY & HUMAN WRITING RULES:
       "secondaryKeywords",
       "longTailKeywords",
       "semanticKeywords",
+      "suggestedSlug",
       "searchIntent",
       "entities",
       "userQuestions",
@@ -1135,6 +1619,8 @@ STRICT ACCURACY & HUMAN WRITING RULES:
       "intentGaps",
       "shortDescription",
       "descriptionHtml",
+      "features",
+      "benefits",
       "shouldRewriteDescription",
       "descriptionRewriteReason",
       "ogTitle",
@@ -1151,7 +1637,7 @@ STRICT ACCURACY & HUMAN WRITING RULES:
   const execRes = await executeGeminiJsonWithFallback({
     ai,
     primaryModel: modelToUse,
-    contents: `Analyze this furniture product for the Pakistan market and produce comprehensive, grounded SEO metadata, social tags, long-form copy, image SEO, FAQs, and verified internal links as structured JSON.\n\nINPUT DATA:\n${JSON.stringify(promptPayload, null, 2)}`,
+    contents: buildMasterSeoUserPrompt(promptPayload),
     systemInstruction,
     responseSchema: productSchema,
     validator: (parsedRaw) => {
@@ -1166,6 +1652,8 @@ STRICT ACCURACY & HUMAN WRITING RULES:
     timeoutMs,
     hooks,
     fallbackModelsOverride: params.fallbackModelsOverride,
+    enablePartialStream: true,
+    abortSignal,
   })
 
   const data = execRes.data
@@ -1219,6 +1707,10 @@ STRICT ACCURACY & HUMAN WRITING RULES:
   const finalTitle = sanitizePlainText(data.seoTitle, SEO_FIELD_LIMITS.seoTitle)
   const finalMeta = sanitizePlainText(data.metaDescription, SEO_FIELD_LIMITS.metaDescription)
   const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const cleanSuggestedSlug = sanitizePlainText(data.suggestedSlug || "", 200)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
 
   const sanitizedPayload: GeneratedSeoPayload = {
     seoTitle: finalTitle,
@@ -1245,6 +1737,7 @@ STRICT ACCURACY & HUMAN WRITING RULES:
           .filter(Boolean),
       ),
     ).slice(0, 12),
+    suggestedSlug: cleanSuggestedSlug || product.slug,
     searchIntent: sanitizePlainText(data.searchIntent, SEO_FIELD_LIMITS.searchIntent),
     entities: Array.from(
       new Set(data.entities.map((e) => sanitizePlainText(e, SEO_FIELD_LIMITS.entityItem)).filter(Boolean)),
@@ -1266,6 +1759,8 @@ STRICT ACCURACY & HUMAN WRITING RULES:
       .slice(0, 8),
     shortDescription: sanitizePlainText(data.shortDescription, SEO_FIELD_LIMITS.shortDescription),
     descriptionHtml: sanitizeSeoHtml(data.descriptionHtml),
+    features: (data.features || []).map((f) => sanitizePlainText(f, 280)).filter(Boolean).slice(0, 10),
+    benefits: (data.benefits || []).map((b) => sanitizePlainText(b, 320)).filter(Boolean).slice(0, 8),
     shouldRewriteDescription: Boolean(data.shouldRewriteDescription),
     descriptionRewriteReason: sanitizePlainText(
       data.descriptionRewriteReason,
@@ -1319,8 +1814,8 @@ export async function generateCategorySeoWithGemini(params: {
 }> {
   const { category, linkContext, settings, hooks } = params
   const modelCheck = isAllowedGeminiModel(settings.geminiModel)
-  const modelToUse = modelCheck.allowed ? normalizeModelId(settings.geminiModel) : "gemini-4-hydrogen"
-  const timeoutMs = Math.max(10000, params.timeoutMs ?? 46000)
+  const modelToUse = modelCheck.allowed ? normalizeModelId(settings.geminiModel) : "gemini-3.5-flash-lite"
+  const timeoutMs = Math.max(25000, params.timeoutMs ?? 55000)
   const ai = getGeminiClient()
 
   const validTargetUrls = new Set<string>([
@@ -1367,49 +1862,49 @@ NEVER invent prices, materials, warranties, or shipping promises not present in 
   }
 
   const categorySchema = {
-    type: Type.OBJECT,
+    type: "object",
     properties: {
-      seoTitle: { type: Type.STRING },
-      metaDescription: { type: Type.STRING },
-      focusKeyword: { type: Type.STRING },
-      secondaryKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-      longTailKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-      semanticKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-      searchIntent: { type: Type.STRING },
-      shortIntro: { type: Type.STRING },
-      seoContentHtml: { type: Type.STRING },
-      ogTitle: { type: Type.STRING },
-      ogDescription: { type: Type.STRING },
-      twitterTitle: { type: Type.STRING },
-      twitterDescription: { type: Type.STRING },
-      relatedSearchTerms: { type: Type.ARRAY, items: { type: Type.STRING } },
+      seoTitle: { type: "string" },
+      metaDescription: { type: "string" },
+      focusKeyword: { type: "string" },
+      secondaryKeywords: { type: "array", items: { type: "string" } },
+      longTailKeywords: { type: "array", items: { type: "string" } },
+      semanticKeywords: { type: "array", items: { type: "string" } },
+      searchIntent: { type: "string" },
+      shortIntro: { type: "string" },
+      seoContentHtml: { type: "string" },
+      ogTitle: { type: "string" },
+      ogDescription: { type: "string" },
+      twitterTitle: { type: "string" },
+      twitterDescription: { type: "string" },
+      relatedSearchTerms: { type: "array", items: { type: "string" } },
       faqs: {
-        type: Type.ARRAY,
+        type: "array",
         items: {
-          type: Type.OBJECT,
+          type: "object",
           properties: {
-            question: { type: Type.STRING },
-            answer: { type: Type.STRING },
+            question: { type: "string" },
+            answer: { type: "string" },
           },
           required: ["question", "answer"],
         },
       },
       internalLinks: {
-        type: Type.ARRAY,
+        type: "array",
         items: {
-          type: Type.OBJECT,
+          type: "object",
           properties: {
-            targetType: { type: Type.STRING },
-            targetId: { type: Type.STRING },
-            targetTitle: { type: Type.STRING },
-            targetUrl: { type: Type.STRING },
-            anchorText: { type: Type.STRING },
-            relevanceReason: { type: Type.STRING },
+            targetType: { type: "string" },
+            targetId: { type: "string" },
+            targetTitle: { type: "string" },
+            targetUrl: { type: "string" },
+            anchorText: { type: "string" },
+            relevanceReason: { type: "string" },
           },
           required: ["targetType", "targetId", "targetTitle", "targetUrl", "anchorText", "relevanceReason"],
         },
       },
-      editorialNotes: { type: Type.STRING },
+      editorialNotes: { type: "string" },
     },
     required: [
       "seoTitle",

@@ -14,7 +14,7 @@ import type {
 export const hasDatabaseUrl = Boolean(process.env.DATABASE_URL)
 
 export const DEFAULT_SEO_SETTINGS: SeoSettings = {
-  geminiModel: "gemini-4-hydrogen",
+  geminiModel: "gemini-3.5-flash-lite",
   targetCategorySlugs: ["office", "office-furniture"],
   targetCategoryIds: [],
   excludedCategorySlugs: [

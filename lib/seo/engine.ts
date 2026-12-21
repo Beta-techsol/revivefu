@@ -38,6 +38,7 @@ import type {
   SeoSettings,
   SeoStageKey,
   SeoStageRecord,
+  SeoStreamMessage,
 } from "./types"
 
 export class SeoRunExecutionError extends Error {
@@ -120,7 +121,34 @@ function createInitialProgressState(geminiModel: string, startedAtIso: string): 
     safeToRetry: true,
     stages,
     telemetry,
+    streamLog: [],
+    partialPayload: null,
+    streamingField: null,
+    streamCharsReceived: 0,
   }
+}
+
+function appendStreamLog(
+  state: RunProgressState,
+  stage: SeoStageKey,
+  message: string,
+  role: SeoStreamMessage["role"] = "assistant",
+): SeoStreamMessage {
+  const entry: SeoStreamMessage = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    role,
+    stage,
+    message,
+    timestamp: new Date().toISOString(),
+  }
+  const existing = Array.isArray(state.streamLog) ? state.streamLog : []
+  // Deduplicate identical consecutive messages so retries/polls stay tidy
+  const last = existing[existing.length - 1]
+  if (last && last.message === message && last.stage === stage) {
+    return last
+  }
+  state.streamLog = [...existing, entry].slice(-40)
+  return entry
 }
 
 function setStageState(
@@ -210,7 +238,7 @@ function mapDbRunRow(row: any): DailyRunRecord {
     stageCheckpoint,
     selectionReason: row.selection_reason || null,
     aiProvider: row.ai_provider || "google-gemini",
-    aiModel: row.ai_model || "gemini-4-hydrogen",
+    aiModel: row.ai_model || "gemini-3.5-flash-lite",
     gscUsed: Boolean(row.gsc_used),
     ga4Used: Boolean(row.ga4_used),
     beforeSnapshot,
@@ -536,14 +564,42 @@ export async function getSeoDashboardOverview() {
       excludedCount: resolution.excludedCategoryIds.length,
     },
     nextCandidate: nextCandidate
-      ? {
-          productId: nextCandidate.product.productId,
-          name: nextCandidate.product.name,
-          slug: nextCandidate.product.slug,
-          categoryName: nextCandidate.product.categoryName,
-          reason: nextCandidate.reason,
-          currentScore: scoreSnapshot(nextCandidate.product).total,
-        }
+      ? (() => {
+          const p = nextCandidate.product
+          const score = scoreSnapshot(p).total
+          const lastOpt = optimizedMap[p.productId] || null
+          const seoStatus =
+            !p.seoTitle.trim() && !p.metaDescription.trim()
+              ? "Missing SEO"
+              : !p.seoTitle.trim()
+                ? "Missing Title"
+                : !p.metaDescription.trim()
+                  ? "Missing Meta"
+                  : score < 70
+                    ? "Needs Optimization"
+                    : lastOpt
+                      ? "Optimized"
+                      : "Pending Review"
+          const descRaw = (p.shortDescription || p.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+          return {
+            productId: p.productId,
+            name: p.name,
+            slug: p.slug,
+            sku: p.sku || null,
+            imageUrl: p.images?.[0] || null,
+            price: p.price,
+            material: p.material || null,
+            color: p.color || null,
+            dimensions: p.dimensions || null,
+            categoryName: p.categoryName,
+            reason: nextCandidate.reason,
+            currentScore: score,
+            lastOptimizedAt: lastOpt,
+            seoStatus,
+            seoSource: p.seoSource,
+            descriptionPreview: descRaw.slice(0, 180),
+          }
+        })()
       : null,
     lastOptimizedProduct: lastApproved,
     recentHistory: history,
@@ -552,17 +608,31 @@ export async function getSeoDashboardOverview() {
   }
 }
 
+export interface SeoStreamCallbackEvent {
+  type: "stage" | "delta" | "log"
+  payload: unknown
+}
+
 export async function runDailySeoOptimization(params: {
   adminEmail: string
   reoptimizeProductId?: string | null
   retryRunId?: string | null
   timeoutMs?: number
+  abortSignal?: AbortSignal
+  onEvent?: (event: SeoStreamCallbackEvent) => void
 }): Promise<{
   status: "completed_today" | "awaiting_approval" | "in_progress" | "no_eligible_products"
   message: string
   run?: DailyRunRecord
   progressState?: RunProgressState
 }> {
+  const emitEvent = (type: SeoStreamCallbackEvent["type"], payload: unknown) => {
+    try {
+      params.onEvent?.({ type, payload })
+    } catch {
+      // Event stream listeners must never break the SEO pipeline
+    }
+  }
   const startMs = Date.now()
   const startedAtIso = new Date(startMs).toISOString()
 
@@ -641,6 +711,17 @@ export async function runDailySeoOptimization(params: {
       `Checking optimization lock for ${todayDate} (Asia/Karachi)`,
     ],
   })
+  emitEvent(
+    "log",
+    appendStreamLog(
+      progressState,
+      "initializing",
+      resumingRun
+        ? "Resuming today's run from your last verified checkpoint — no completed work is repeated."
+        : `Checking today's Pakistan Standard Time slot (${todayDate}) and initializing the SEO writer...`,
+    ),
+  )
+  emitEvent("stage", progressState)
 
   setStageState(progressState, "initializing", {
     status: "completed",
@@ -651,6 +732,7 @@ export async function runDailySeoOptimization(params: {
       "Daily PKT slot confirmed open",
     ],
   })
+  emitEvent("stage", progressState)
 
   let resolution: Awaited<ReturnType<typeof getEligibleTargetProducts>>["resolution"]
   let product: ProductSeoSnapshot
@@ -732,6 +814,15 @@ export async function runDailySeoOptimization(params: {
       `Run ID: ${runId.slice(0, 8)}…`,
     ],
   })
+  emitEvent(
+    "log",
+    appendStreamLog(
+      progressState,
+      "selecting_product",
+      `Today's selected product is ${product.name}${product.sku ? ` (SKU: ${product.sku})` : ""}. ${selectionReason}`,
+    ),
+  )
+  emitEvent("stage", progressState)
 
   if (hasDatabaseUrl) {
     try {
@@ -881,6 +972,15 @@ export async function runDailySeoOptimization(params: {
           `Baseline technical SEO check: ${technicalAudit.score}/100`,
         ],
       })
+      emitEvent(
+        "log",
+        appendStreamLog(
+          progressState,
+          "analyzing_product",
+          `Analyzed ${product.images.length} product image(s), specs, and existing metadata. Baseline SEO score: ${scoreBeforeObj.total}/100 (technical readiness: ${technicalAudit.score}/100).`,
+        ),
+      )
+      emitEvent("stage", progressState)
       await persistRunProgress(progressState, checkpoint)
     }
 
@@ -973,6 +1073,15 @@ export async function runDailySeoOptimization(params: {
           `Verified ${progressState.telemetry.internalLinkCandidatesCount} internal linking target(s)`,
         ],
       })
+      emitEvent(
+        "log",
+        appendStreamLog(
+          progressState,
+          "fetching_research",
+          `Research ready — GSC: ${progressState.telemetry.gscStatus}, GA4: ${progressState.telemetry.ga4Status}, ${research.autocompleteSuggestions.length} Pakistan autocomplete signal(s), and ${progressState.telemetry.internalLinkCandidatesCount} verified internal link candidate(s). Primary seed keyword: "${research.focusKeyword}".`,
+        ),
+      )
+      emitEvent("stage", progressState)
       await persistRunProgress(progressState, checkpoint)
     }
 
@@ -1007,17 +1116,18 @@ export async function runDailySeoOptimization(params: {
       })
       await persistRunProgress(progressState, checkpoint)
 
-      const elapsedSoFar = Date.now() - startMs
-      const remainingBudgetMs = params.timeoutMs
-        ? Math.max(10000, params.timeoutMs - elapsedSoFar - 3000)
-        : undefined
+      const geminiBudgetMs = params.timeoutMs
+        ? Math.max(25000, params.timeoutMs - 4000)
+        : Number(process.env.GEMINI_REQUEST_TIMEOUT_MS) || 55000
+      let lastDeltaPersistAt = 0
 
       const genRes = await generateProductSeoWithGemini({
         product,
         research,
         linkContext,
         settings,
-        timeoutMs: remainingBudgetMs,
+        timeoutMs: geminiBudgetMs,
+        abortSignal: params.abortSignal,
         hooks: {
           onPromptPrepared: async (model) => {
             progressState.telemetry.geminiPrimaryModel = model
@@ -1025,9 +1135,18 @@ export async function runDailySeoOptimization(params: {
             progressState.telemetry.geminiStatus = "preparing"
             setStageState(progressState, "gemini_processing", {
               status: "in_progress",
-              message: `Prompt ready. Sending generation request to ${model}...`,
-              substeps: [`Primary model: ${model}`, "Sending structured SEO generation request"],
+              message: `Prompt ready. Connecting to ${model} for live streaming...`,
+              substeps: [`Primary model: ${model}`, "Master SEO prompt loaded (revive-seo-v3)"],
             })
+            emitEvent(
+              "log",
+              appendStreamLog(
+                progressState,
+                "gemini_processing",
+                `Writing grounded Pakistan-market SEO content with ${model}. Streaming output live as each section is drafted...`,
+              ),
+            )
+            emitEvent("stage", progressState)
             await persistRunProgress(progressState, checkpoint)
           },
           onRequestSent: async (model, attempt, maxAttempts) => {
@@ -1041,16 +1160,46 @@ export async function runDailySeoOptimization(params: {
             setStageState(progressState, "gemini_processing", {
               status: "in_progress",
               message: progressState.telemetry.geminiFallbackActivated
-                ? `Fallback active — calling ${model} (attempt ${attempt}/${maxAttempts})...`
-                : `Waiting for Gemini AI (${model}, attempt ${attempt}/${maxAttempts})...`,
+                ? `Fallback active — streaming from ${model} (attempt ${attempt}/${maxAttempts})...`
+                : `Connected to Gemini AI (${model}, attempt ${attempt}/${maxAttempts}). Awaiting first tokens...`,
               substeps: [
                 `Active model: ${model} (attempt ${attempt}/${maxAttempts})`,
                 progressState.telemetry.geminiFallbackActivated
                   ? `Fallback reason: ${progressState.telemetry.geminiFallbackReason || "Primary model unavailable"}`
-                  : "Awaiting structured JSON response...",
+                  : "Streaming structured SEO fields in real time...",
               ],
             })
+            emitEvent("stage", progressState)
             await persistRunProgress(progressState, checkpoint)
+          },
+          onContentDelta: async (delta) => {
+            progressState.partialPayload = delta.partialPayload
+            progressState.streamingField = delta.activeField
+            progressState.streamCharsReceived = delta.charsReceived
+            progressState.telemetry.geminiStatus = "waiting_response"
+            const fieldLabel = delta.activeField ? delta.activeField.replace(/([A-Z])/g, " $1").toLowerCase() : "content"
+            setStageState(progressState, "gemini_processing", {
+              status: "in_progress",
+              message: delta.activeField
+                ? `Writing ${fieldLabel} live with ${delta.model} (${delta.charsReceived.toLocaleString()} chars)...`
+                : `Drafting structured SEO response (${delta.charsReceived.toLocaleString()} chars)...`,
+              substeps: [
+                `Streaming from ${delta.model}`,
+                `Received ${delta.charsReceived.toLocaleString()} characters in ${(delta.elapsedMs / 1000).toFixed(1)}s`,
+              ],
+            })
+            emitEvent("delta", {
+              model: delta.model,
+              activeField: delta.activeField,
+              partialPayload: delta.partialPayload,
+              charsReceived: delta.charsReceived,
+              elapsedMs: delta.elapsedMs,
+            })
+            const now = Date.now()
+            if (now - lastDeltaPersistAt >= 1500) {
+              lastDeltaPersistAt = now
+              await persistRunProgress(progressState, checkpoint)
+            }
           },
           onRetry: async (info) => {
             progressState.telemetry.geminiStatus = "retrying"
@@ -1065,6 +1214,15 @@ export async function runDailySeoOptimization(params: {
                 `Exponential backoff wait: ${(info.delayMs / 1000).toFixed(1)}s before next attempt`,
               ],
             })
+            emitEvent(
+              "log",
+              appendStreamLog(
+                progressState,
+                "gemini_processing",
+                `${info.model} reported a temporary issue (${info.errorCode}). Retrying automatically in ${Math.round(info.delayMs / 1000)}s...`,
+              ),
+            )
+            emitEvent("stage", progressState)
             await persistRunProgress(progressState, checkpoint)
           },
           onFallback: async (info) => {
@@ -1082,6 +1240,15 @@ export async function runDailySeoOptimization(params: {
                 `Switching to free-tier compatible model: ${info.toModel}`,
               ],
             })
+            emitEvent(
+              "log",
+              appendStreamLog(
+                progressState,
+                "gemini_processing",
+                `Switching from ${info.fromModel} to ${info.toModel} automatically (${info.errorCode}). Your generation continues seamlessly.`,
+              ),
+            )
+            emitEvent("stage", progressState)
             await persistRunProgress(progressState, checkpoint)
           },
           onAttemptFailed: async (record) => {
@@ -1092,11 +1259,13 @@ export async function runDailySeoOptimization(params: {
           onResponseReceived: async (model) => {
             progressState.telemetry.geminiModel = model
             progressState.telemetry.geminiStatus = "validating"
+            progressState.streamingField = null
             setStageState(progressState, "gemini_processing", {
               status: "in_progress",
-              message: `Gemini response received from ${model}. Parsing JSON...`,
-              substeps: [`Response received from ${model}`, "Parsing JSON structure"],
+              message: `Gemini finished streaming from ${model}. Parsing & validating JSON...`,
+              substeps: [`Stream complete from ${model}`, "Parsing structured SEO payload"],
             })
+            emitEvent("stage", progressState)
             await persistRunProgress(progressState, checkpoint)
           },
           onValidating: async (model) => {
@@ -1106,6 +1275,15 @@ export async function runDailySeoOptimization(params: {
               message: "Validating SEO schema, OG/Twitter tags, internal links & HTML...",
               substeps: ["Checking character ranges, FAQ count & HTML sanitization"],
             })
+            emitEvent(
+              "log",
+              appendStreamLog(
+                progressState,
+                "gemini_processing",
+                "Validating schema, verifying internal links against your catalog, and sanitizing product HTML...",
+              ),
+            )
+            emitEvent("stage", progressState)
             await persistRunProgress(progressState, checkpoint)
           },
         },
@@ -1114,6 +1292,8 @@ export async function runDailySeoOptimization(params: {
       payload = genRes.payload
       modelUsed = genRes.modelUsed
       checkpoint.geminiStage = { payload, modelUsed }
+      progressState.partialPayload = payload
+      progressState.streamingField = null
       progressState.telemetry.geminiStatus = "succeeded"
       progressState.telemetry.geminiModel = modelUsed
       progressState.telemetry.geminiAttempt = genRes.attemptsCount
@@ -1132,6 +1312,15 @@ export async function runDailySeoOptimization(params: {
           `Verified ${payload.internalLinks.length} internal link(s), ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image(s)`,
         ],
       })
+      emitEvent(
+        "log",
+        appendStreamLog(
+          progressState,
+          "gemini_processing",
+          `Focus keyword selected: "${payload.focusKeyword}". Generated ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image alt text(s), and ${payload.internalLinks.length} verified internal link(s) using ${modelUsed}.`,
+        ),
+      )
+      emitEvent("stage", progressState)
       await persistRunProgress(progressState, checkpoint)
     }
 
@@ -1183,6 +1372,15 @@ export async function runDailySeoOptimization(params: {
         "Manual SEO fields on product are preserved until you review & activate",
       ],
     })
+    emitEvent(
+      "log",
+      appendStreamLog(
+        progressState,
+        "finalizing_draft",
+        `Draft ready! SEO score projected from ${scoreBeforeObj.total}/100 to ${scoreAfterObj.total}/100. Review the content below and click Save SEO when you're ready.`,
+      ),
+    )
+    emitEvent("stage", progressState)
 
     if (hasDatabaseUrl) {
       await sql`
@@ -1279,6 +1477,8 @@ export async function runDailySeoOptimization(params: {
       status: "failed",
       message: msg,
     })
+    emitEvent("log", appendStreamLog(progressState, failedStage, msg))
+    emitEvent("stage", progressState)
 
     if (hasDatabaseUrl) {
       await sql`

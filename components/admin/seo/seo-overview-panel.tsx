@@ -1,25 +1,19 @@
 "use client"
 
-import { useState } from "react"
-import {
-  AlertCircle,
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  Layers,
-  Loader2,
-  Play,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import AiSeoWriter, { type NextCandidateCardData } from "./ai-seo-writer"
+import { Layers, ShieldCheck, Sparkles } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import type { CategoryNode } from "@/lib/seo/categories"
-import type { DailyRunRecord, IntegrationStatus, OptimizationHistoryRecord, SeoSettings } from "@/lib/seo/types"
+import type {
+  DailyRunRecord,
+  GeneratedSeoPayload,
+  IntegrationStatus,
+  OptimizationHistoryRecord,
+  RunProgressState,
+  SeoSettings,
+  SeoStreamMessage,
+} from "@/lib/seo/types"
 
 export interface OverviewData {
   todayDate: string
@@ -36,14 +30,7 @@ export interface OverviewData {
     included: CategoryNode[]
     excludedCount: number
   }
-  nextCandidate: {
-    productId: string
-    name: string
-    slug: string
-    categoryName: string | null
-    reason: string
-    currentScore: number
-  } | null
+  nextCandidate: NextCandidateCardData | null
   lastOptimizedProduct: OptimizationHistoryRecord | null
   recentHistory: OptimizationHistoryRecord[]
   integrations: IntegrationStatus[]
@@ -54,9 +41,19 @@ interface SeoOverviewPanelProps {
   overview: OverviewData
   eligibleProducts: Array<{ productId: string; name: string; categoryName: string | null }>
   running: boolean
-  hideFailedBanner?: boolean
-  onRunTodaySeo: (reoptimizeProductId?: string | null) => Promise<void>
+  paused: boolean
+  busyAction: "approve" | "reject" | "regenerate" | null
+  liveProgress: RunProgressState | null
+  liveStreamLog: SeoStreamMessage[]
+  livePartialPayload: Partial<GeneratedSeoPayload> | null
+  streamingField: string | null
+  streamCharsReceived: number
+  onRunTodaySeo: (reoptimizeProductId?: string | null, retryRunId?: string | null) => Promise<void>
+  onPause: () => void
+  onRegenerate: () => void
+  onSaveSeo: () => void
   onOpenReviewTab: () => void
+  onOpenHistoryTab: () => void
   onOpenIntegrationsTab: () => void
 }
 
@@ -64,13 +61,21 @@ export default function SeoOverviewPanel({
   overview,
   eligibleProducts,
   running,
-  hideFailedBanner = false,
+  paused,
+  busyAction,
+  liveProgress,
+  liveStreamLog,
+  livePartialPayload,
+  streamingField,
+  streamCharsReceived,
   onRunTodaySeo,
+  onPause,
+  onRegenerate,
+  onSaveSeo,
   onOpenReviewTab,
+  onOpenHistoryTab,
   onOpenIntegrationsTab,
 }: SeoOverviewPanelProps) {
-  const [selectedOverrideId, setSelectedOverrideId] = useState<string>("auto")
-
   const geminiIntegration = overview.integrations.find((i) => i.provider === "gemini")
   const gscIntegration = overview.integrations.find((i) => i.provider === "gsc")
   const ga4Integration = overview.integrations.find((i) => i.provider === "ga4")
@@ -101,137 +106,32 @@ export default function SeoOverviewPanel({
     }
   }
 
-  const isAwaitingApproval = overview.todayRun?.status === "awaiting_approval"
-  const isProcessing = overview.todayRun?.status === "processing" || running
-  const canTriggerRun = !overview.alreadyCompletedToday && !isAwaitingApproval && !isProcessing
-
   return (
     <div className="space-y-6">
-      {/* Daily Action Banner */}
-      <Card className="border-gray-200 shadow-sm overflow-hidden">
-        <div className="h-1 bg-gradient-to-r from-[#C53D39] to-[#F1BA69]" />
-        <CardHeader className="pb-4">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
-                <span className="font-medium text-gray-700">Pakistan Date: {overview.todayDate}</span>
-                <span>·</span>
-                <span>Timezone: {overview.timezone}</span>
-                <span>·</span>
-                <span>Model: {overview.settings.geminiModel}</span>
-              </div>
-              <CardTitle className="text-xl font-montserrat text-gray-900">
-                Daily Office Furniture SEO Optimizer
-              </CardTitle>
-              <CardDescription className="text-gray-600">
-                Selects one eligible Office Furniture product per Pakistan day, analyzes search signals with Gemini AI, and requires your approval before saving.
-              </CardDescription>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
-              {isAwaitingApproval ? (
-                <Button
-                  onClick={onOpenReviewTab}
-                  className="bg-[#C53D39] hover:bg-[#b0322e] text-white font-semibold px-6"
-                >
-                  Review Before vs After Draft
-                  <ArrowRight className="w-4 h-4 ml-2" />
-                </Button>
-              ) : (
-                <Button
-                  onClick={() => onRunTodaySeo(selectedOverrideId === "auto" ? null : selectedOverrideId)}
-                  disabled={!canTriggerRun}
-                  className="bg-gradient-to-r from-[#C53D39] to-[#d95b38] hover:opacity-95 text-white font-semibold px-6 shadow-sm"
-                >
-                  {isProcessing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      Analyzing Product &amp; Generating SEO...
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-4 h-4 mr-2 fill-current" />
-                      RUN TODAY&apos;S SEO
-                    </>
-                  )}
-                </Button>
-              )}
-            </div>
-          </div>
-        </CardHeader>
-
-        <CardContent className="pt-0 space-y-4">
-          {overview.alreadyCompletedToday && (
-            <Alert className="bg-emerald-50 border-emerald-200 text-emerald-900">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              <AlertTitle>Today&apos;s SEO optimization has already been completed.</AlertTitle>
-              <AlertDescription className="text-emerald-800 flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {overview.todayRun?.beforeSnapshot?.name
-                    ? `Approved optimization for "${overview.todayRun.beforeSnapshot.name}" (${overview.todayRun.scoreBefore} → ${overview.todayRun.scoreAfter}/100). Next slot opens at midnight PKT.`
-                    : "One product has already been optimized and approved for today's Pakistan calendar date."}
-                </span>
-                <Button variant="outline" size="sm" onClick={onOpenReviewTab} className="bg-white border-emerald-300 text-emerald-900">
-                  View Today&apos;s Result
-                </Button>
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {isAwaitingApproval && overview.todayRun && (
-            <Alert className="bg-amber-50 border-amber-200 text-amber-900">
-              <Clock className="h-4 w-4 text-amber-600" />
-              <AlertTitle>Pending Approval — No Database Changes Made Yet</AlertTitle>
-              <AlertDescription className="text-amber-800">
-                Draft SEO improvements are ready for <strong>{overview.todayRun.beforeSnapshot?.name}</strong> (Score{" "}
-                <span className="tabular-nums font-semibold">{overview.todayRun.scoreBefore}</span> →{" "}
-                <span className="tabular-nums font-semibold">{overview.todayRun.scoreAfter}/100</span>). Review, edit, approve, regenerate, or reject in the Daily Optimizer tab.
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {!hideFailedBanner && overview.todayRun?.status === "failed" && (
-            <Alert variant="destructive">
-              <AlertCircle className="h-4 w-4" />
-              <AlertTitle>Previous Run Failed — Safe to Retry</AlertTitle>
-              <AlertDescription>
-                {overview.todayRun.errorMessage || "An error occurred before generating a draft."} Today&apos;s optimization slot was not consumed.
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {overview.todayRun?.status === "rejected" && (
-            <Alert className="bg-gray-50 border-gray-200 text-gray-800">
-              <RefreshCw className="h-4 w-4 text-gray-600" />
-              <AlertTitle>Earlier Draft Was Rejected</AlertTitle>
-              <AlertDescription>
-                No product records were changed. You can click <strong>RUN TODAY&apos;S SEO</strong> again to run a fresh candidate.
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {canTriggerRun && eligibleProducts.length > 0 && (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-2 border-t border-gray-100">
-              <span className="text-xs font-medium text-gray-600 shrink-0">Candidate Selection:</span>
-              <Select value={selectedOverrideId} onValueChange={setSelectedOverrideId}>
-                <SelectTrigger className="w-full sm:w-[380px] h-9 text-xs bg-white">
-                  <SelectValue placeholder="Auto-select highest priority product" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">
-                    Auto-select highest priority Office Furniture product (Recommended)
-                  </SelectItem>
-                  {eligibleProducts.map((p) => (
-                    <SelectItem key={p.productId} value={p.productId}>
-                      Re-optimize: {p.name} {p.categoryName ? `(${p.categoryName})` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      {/* Conversational Today's AI SEO Writer */}
+      <AiSeoWriter
+        todayDate={overview.todayDate}
+        timezone={overview.timezone}
+        geminiModel={overview.settings.geminiModel}
+        alreadyCompletedToday={overview.alreadyCompletedToday}
+        todayRun={overview.todayRun}
+        nextCandidate={overview.nextCandidate}
+        eligibleProducts={eligibleProducts}
+        liveProgress={liveProgress}
+        liveStreamLog={liveStreamLog}
+        livePartialPayload={livePartialPayload}
+        streamingField={streamingField}
+        streamCharsReceived={streamCharsReceived}
+        running={running}
+        paused={paused}
+        busyAction={busyAction}
+        onStartTodaySeo={(reoptId, retryId) => void onRunTodaySeo(reoptId, retryId)}
+        onPause={onPause}
+        onRegenerate={onRegenerate}
+        onSaveSeo={onSaveSeo}
+        onOpenReviewTab={onOpenReviewTab}
+        onOpenHistoryTab={onOpenHistoryTab}
+      />
 
       {/* KPI Summary Metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

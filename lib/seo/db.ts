@@ -3,6 +3,7 @@ import { sql } from "@/lib/db"
 import type {
   CategorySeoRunRecord,
   DailyRunRecord,
+  IntegrationConnectionState,
   IntegrationStatus,
   KeywordResearchData,
   OptimizationHistoryRecord,
@@ -831,6 +832,111 @@ export async function updateSeoSettings(partial: Partial<SeoSettings>, updatedBy
   return next
 }
 
+const CONNECTION_STATE_LABELS: Record<IntegrationConnectionState, string> = {
+  connected: "Connected",
+  refreshing: "Refreshing",
+  reconnection_required: "Reconnection Required",
+  configuration_missing: "Configuration Missing",
+  permission_error: "Permission Error",
+  temporarily_unavailable: "Temporarily Unavailable",
+  disconnected: "Disconnected",
+}
+
+function deriveGoogleIntegrationStatus(params: {
+  provider: "gsc" | "ga4"
+  row: any | null
+  envClientId: boolean
+  envSecret: boolean
+  envRefresh: boolean
+  targetConfigured: boolean
+  siteUrl?: string | null
+  propertyId?: string | null
+  scopes: string[]
+}): IntegrationStatus {
+  const { provider, row, envClientId, envSecret, envRefresh, targetConfigured, siteUrl, propertyId, scopes } = params
+  const hasOAuthClient = envClientId && envSecret
+  const hasDbRefreshToken = Boolean(row?.encrypted_refresh_token ?? row?.encryptedRefreshToken)
+  const refreshTokenStored = hasDbRefreshToken || envRefresh
+  const isConnectedFlag = Boolean(row?.is_connected ?? row?.isConnected)
+  const lastError = (row?.last_error ?? row?.lastError ?? null) as string | null
+  const lastVerifiedAt = row?.last_verified_at ?? row?.lastVerifiedAt ?? null
+  const tokenExpiresAt = row?.token_expires_at ?? row?.tokenExpiresAt ?? null
+  const meta = safeJsonParse<Record<string, any>>(row?.metadata, {})
+  const errorCode = (meta?.errorCode as string | null | undefined) ?? null
+  const lastCheckedAt = (meta?.lastCheckedAt as string | null | undefined) ?? (lastVerifiedAt ? String(lastVerifiedAt) : null)
+
+  const errorIndicatesReconnect = Boolean(
+    lastError &&
+      /invalid_grant|expired or revoked|token has been revoked|token_decrypt_failed|cannot be decrypted|invalid credentials/i.test(
+        lastError,
+      ),
+  )
+  const errorIndicatesPermission = Boolean(
+    lastError &&
+      /permission error|permission_error|insufficient|does not have access|not found or your google account/i.test(
+        lastError,
+      ),
+  )
+
+  let connectionState: IntegrationConnectionState
+  if (!hasOAuthClient) {
+    connectionState = "configuration_missing"
+  } else if (provider === "ga4" && !targetConfigured && refreshTokenStored) {
+    connectionState = "configuration_missing"
+  } else if (
+    meta?.connectionState === "reconnection_required" ||
+    meta?.requiresReconnect === true ||
+    errorIndicatesReconnect
+  ) {
+    connectionState = "reconnection_required"
+  } else if (meta?.connectionState === "permission_error" || errorIndicatesPermission) {
+    connectionState = "permission_error"
+  } else if (meta?.connectionState === "temporarily_unavailable") {
+    connectionState = "temporarily_unavailable"
+  } else if (meta?.connectionState === "refreshing") {
+    connectionState = "refreshing"
+  } else if (meta?.connectionState === "disconnected" && !envRefresh) {
+    connectionState = "disconnected"
+  } else if ((isConnectedFlag && hasDbRefreshToken) || (envRefresh && hasOAuthClient && targetConfigured)) {
+    connectionState = "connected"
+  } else if (hasDbRefreshToken && !isConnectedFlag) {
+    connectionState = "reconnection_required"
+  } else {
+    connectionState = "disconnected"
+  }
+
+  const connected = connectionState === "connected" || connectionState === "refreshing"
+  const requiresReconnect =
+    connectionState === "reconnection_required" ||
+    (connectionState === "configuration_missing" && Boolean(meta?.requiresReconnect))
+
+  return {
+    provider,
+    connected,
+    configured: hasOAuthClient,
+    connectionState,
+    statusLabel: CONNECTION_STATE_LABELS[connectionState],
+    requiresReconnect,
+    refreshTokenStored,
+    tokenExpiresAt: tokenExpiresAt ? new Date(tokenExpiresAt).toISOString() : null,
+    errorCode: errorCode || (errorIndicatesReconnect ? "invalid_grant" : errorIndicatesPermission ? "permission_error" : null),
+    lastCheckedAt,
+    source: hasDbRefreshToken ? "oauth_db" : envRefresh ? "env" : "not_configured",
+    accountEmail: row?.account_email || row?.accountEmail || null,
+    siteUrl: provider === "gsc" ? siteUrl : undefined,
+    propertyId: provider === "ga4" ? propertyId : undefined,
+    scopes,
+    lastVerifiedAt: lastVerifiedAt ? new Date(lastVerifiedAt).toISOString() : null,
+    lastError,
+    envReady: {
+      clientId: envClientId,
+      clientSecret: envSecret,
+      refreshToken: envRefresh,
+      targetConfigured,
+    },
+  }
+}
+
 export function buildIntegrationSummary(
   geminiModel: string,
   gscRow: any | null,
@@ -844,60 +950,43 @@ export function buildIntegrationSummary(
   const gscSiteUrl =
     gscRow?.site_url || gscRow?.siteUrl || process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL?.trim() || "https://revivefurniture.pk/"
 
-  const gscDbConnected = Boolean((gscRow?.is_connected ?? gscRow?.isConnected) && (gscRow?.encrypted_refresh_token ?? gscRow?.encryptedRefreshToken))
-  const gscEnvConnected = gscEnvClientId && gscEnvSecret && gscEnvRefresh
-
   const ga4EnvClientId = Boolean(process.env.GOOGLE_ANALYTICS_CLIENT_ID?.trim())
   const ga4EnvSecret = Boolean(process.env.GOOGLE_ANALYTICS_CLIENT_SECRET?.trim())
   const ga4EnvRefresh = Boolean(process.env.GOOGLE_ANALYTICS_REFRESH_TOKEN?.trim())
   const ga4PropId = ga4Row?.property_id || ga4Row?.propertyId || process.env.GOOGLE_ANALYTICS_PROPERTY_ID?.trim() || null
-
-  const ga4DbConnected = Boolean((ga4Row?.is_connected ?? ga4Row?.isConnected) && (ga4Row?.encrypted_refresh_token ?? ga4Row?.encryptedRefreshToken))
-  const ga4EnvConnected = ga4EnvClientId && ga4EnvSecret && ga4EnvRefresh && Boolean(ga4PropId)
 
   return [
     {
       provider: "gemini",
       connected: hasGeminiKey,
       configured: hasGeminiKey,
+      connectionState: hasGeminiKey ? "connected" : "configuration_missing",
+      statusLabel: hasGeminiKey ? "Server Key Configured" : "Configuration Missing",
+      requiresReconnect: false,
       source: hasGeminiKey ? "env" : "not_configured",
       model: geminiModel,
       lastError: hasGeminiKey ? null : "GEMINI_API_KEY environment variable is not set.",
     },
-    {
+    deriveGoogleIntegrationStatus({
       provider: "gsc",
-      connected: gscDbConnected || gscEnvConnected,
-      configured: gscEnvClientId && gscEnvSecret,
-      source: gscDbConnected ? "oauth_db" : gscEnvConnected ? "env" : "not_configured",
-      accountEmail: gscRow?.account_email || gscRow?.accountEmail || null,
+      row: gscRow,
+      envClientId: gscEnvClientId,
+      envSecret: gscEnvSecret,
+      envRefresh: gscEnvRefresh,
+      targetConfigured: Boolean(gscSiteUrl),
       siteUrl: gscSiteUrl,
       scopes: ["https://www.googleapis.com/auth/webmasters.readonly"],
-      lastVerifiedAt: gscRow?.last_verified_at || gscRow?.lastVerifiedAt || null,
-      lastError: gscRow?.last_error || gscRow?.lastError || null,
-      envReady: {
-        clientId: gscEnvClientId,
-        clientSecret: gscEnvSecret,
-        refreshToken: gscEnvRefresh,
-        targetConfigured: Boolean(gscSiteUrl),
-      },
-    },
-    {
+    }),
+    deriveGoogleIntegrationStatus({
       provider: "ga4",
-      connected: ga4DbConnected || ga4EnvConnected,
-      configured: ga4EnvClientId && ga4EnvSecret,
-      source: ga4DbConnected ? "oauth_db" : ga4EnvConnected ? "env" : "not_configured",
-      accountEmail: ga4Row?.account_email || ga4Row?.accountEmail || null,
+      row: ga4Row,
+      envClientId: ga4EnvClientId,
+      envSecret: ga4EnvSecret,
+      envRefresh: ga4EnvRefresh,
+      targetConfigured: Boolean(ga4PropId),
       propertyId: ga4PropId,
       scopes: ["https://www.googleapis.com/auth/analytics.readonly"],
-      lastVerifiedAt: ga4Row?.last_verified_at || ga4Row?.lastVerifiedAt || null,
-      lastError: ga4Row?.last_error || ga4Row?.lastError || null,
-      envReady: {
-        clientId: ga4EnvClientId,
-        clientSecret: ga4EnvSecret,
-        refreshToken: ga4EnvRefresh,
-        targetConfigured: Boolean(ga4PropId),
-      },
-    },
+    }),
   ]
 }
 

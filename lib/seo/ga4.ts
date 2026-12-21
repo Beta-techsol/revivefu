@@ -1,6 +1,23 @@
-import { getIntegrationRow, getValidGoogleAccessToken, recordIntegrationError } from "./google-oauth"
+import {
+  getIntegrationRow,
+  getValidGoogleAccessToken,
+  recordIntegrationError,
+  recordIntegrationSuccess,
+} from "./google-oauth"
 import { redactErrorMessage } from "./security"
-import type { Ga4ProductMetrics } from "./types"
+import type { Ga4ProductMetrics, IntegrationConnectionState } from "./types"
+
+class GoogleApiError extends Error {
+  status?: number
+  oauthErrorCode?: string | null
+
+  constructor(message: string, status?: number, oauthErrorCode?: string | null) {
+    super(message)
+    this.name = "GoogleApiError"
+    this.status = status
+    this.oauthErrorCode = oauthErrorCode
+  }
+}
 
 export async function getConfiguredGa4PropertyId(): Promise<string | null> {
   const row = await getIntegrationRow("ga4")
@@ -8,20 +25,21 @@ export async function getConfiguredGa4PropertyId(): Promise<string | null> {
   return raw ? raw.replace(/^properties\//, "") : null
 }
 
-async function runGa4Report(
-  accessToken: string,
+async function runGa4ReportWithAutoRefresh(
+  tokenHolder: { accessToken: string },
   propertyId: string,
   body: Record<string, unknown>,
+  attemptRefresh = true,
 ): Promise<any> {
   const endpoint = `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(propertyId)}:runReport`
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 8000)
+  const timeout = setTimeout(() => controller.abort(), 10000)
 
   try {
     const resp = await fetch(endpoint, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${tokenHolder.accessToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
@@ -29,11 +47,35 @@ async function runGa4Report(
       signal: controller.signal,
     })
 
-    const json = await resp.json()
+    let json: any = {}
+    try {
+      json = await resp.json()
+    } catch {
+      json = {}
+    }
+
+    if (resp.status === 401 && attemptRefresh) {
+      const refreshed = await getValidGoogleAccessToken("ga4", { forceRefresh: true })
+      if (!refreshed.accessToken) {
+        throw new GoogleApiError(
+          refreshed.error || "Google Analytics 4 token expired or revoked.",
+          401,
+          refreshed.errorCode || "invalid_grant",
+        )
+      }
+      tokenHolder.accessToken = refreshed.accessToken
+      return runGa4ReportWithAutoRefresh(tokenHolder, propertyId, body, false)
+    }
+
     if (!resp.ok) {
       const msg = json?.error?.message || `GA4 API HTTP ${resp.status}`
-      throw new Error(msg)
+      const code =
+        json?.error?.status ||
+        json?.error?.errors?.[0]?.reason ||
+        (typeof json?.error === "string" ? json.error : null)
+      throw new GoogleApiError(msg, resp.status, code)
     }
+
     return json
   } finally {
     clearTimeout(timeout)
@@ -44,27 +86,61 @@ export async function verifyGa4Connection(): Promise<{
   ok: boolean
   propertyId: string | null
   error?: string
+  errorCode?: string
+  connectionState?: IntegrationConnectionState
+  requiresReconnect?: boolean
 }> {
   const propertyId = await getConfiguredGa4PropertyId()
   const tokenRes = await getValidGoogleAccessToken("ga4")
   if (!tokenRes.accessToken) {
-    return { ok: false, propertyId, error: tokenRes.error || "GA4 is not connected." }
+    return {
+      ok: false,
+      propertyId,
+      error: tokenRes.error || "GA4 is not connected.",
+      errorCode: tokenRes.errorCode,
+      connectionState: tokenRes.connectionState,
+      requiresReconnect: tokenRes.requiresReconnect,
+    }
   }
   if (!propertyId) {
-    return { ok: false, propertyId: null, error: "GOOGLE_ANALYTICS_PROPERTY_ID is not configured." }
+    return {
+      ok: false,
+      propertyId: null,
+      error: "GOOGLE_ANALYTICS_PROPERTY_ID is not configured.",
+      errorCode: "configuration_missing",
+      connectionState: "configuration_missing",
+      requiresReconnect: false,
+    }
   }
 
+  const tokenHolder = { accessToken: tokenRes.accessToken }
+
   try {
-    await runGa4Report(tokenRes.accessToken, propertyId, {
+    await runGa4ReportWithAutoRefresh(tokenHolder, propertyId, {
       dateRanges: [{ startDate: "7daysAgo", endDate: "today" }],
       metrics: [{ name: "sessions" }],
       limit: 1,
     })
-    return { ok: true, propertyId }
+    await recordIntegrationSuccess("ga4")
+    return {
+      ok: true,
+      propertyId,
+      connectionState: "connected",
+      requiresReconnect: false,
+    }
   } catch (err) {
     const msg = redactErrorMessage(err)
-    await recordIntegrationError("ga4", msg)
-    return { ok: false, propertyId, error: msg }
+    const statusCode = err instanceof GoogleApiError ? err.status : undefined
+    const oauthErrorCode = err instanceof GoogleApiError ? err.oauthErrorCode : null
+    const classified = await recordIntegrationError("ga4", msg, { statusCode, oauthErrorCode })
+    return {
+      ok: false,
+      propertyId,
+      error: classified.message,
+      errorCode: classified.errorCode,
+      connectionState: classified.connectionState,
+      requiresReconnect: classified.requiresReconnect,
+    }
   }
 }
 
@@ -95,9 +171,10 @@ export async function fetchGa4ProductMetrics(productSlug: string): Promise<Ga4Pr
   }
 
   const pagePath = `/product/${productSlug}`
+  const tokenHolder = { accessToken: tokenRes.accessToken }
 
   try {
-    const report = await runGa4Report(tokenRes.accessToken, propertyId, {
+    const report = await runGa4ReportWithAutoRefresh(tokenHolder, propertyId, {
       dateRanges: [dateRange],
       dimensions: [{ name: "landingPagePlusQueryString" }],
       metrics: [
@@ -127,6 +204,8 @@ export async function fetchGa4ProductMetrics(productSlug: string): Promise<Ga4Pr
       },
       limit: 10,
     })
+
+    await recordIntegrationSuccess("ga4")
 
     const rows = Array.isArray(report.rows) ? report.rows : []
     if (rows.length === 0) {
@@ -177,11 +256,13 @@ export async function fetchGa4ProductMetrics(productSlug: string): Promise<Ga4Pr
     }
   } catch (err) {
     const msg = redactErrorMessage(err)
-    await recordIntegrationError("ga4", msg)
+    const statusCode = err instanceof GoogleApiError ? err.status : undefined
+    const oauthErrorCode = err instanceof GoogleApiError ? err.oauthErrorCode : null
+    const classified = await recordIntegrationError("ga4", msg, { statusCode, oauthErrorCode })
     return {
       available: false,
       insufficientData: true,
-      reason: `GA4 API error: ${msg}`,
+      reason: `GA4 API error: ${classified.message}`,
       propertyId,
       dateRange,
       organicSessions: 0,

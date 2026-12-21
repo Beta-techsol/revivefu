@@ -32,9 +32,10 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    const refresh = request.nextUrl.searchParams.get("refresh") === "true"
     const settings = await getSeoSettings()
     const [modelsResult, allCategories, resolution] = await Promise.all([
-      listVerifiedGeminiModels(),
+      listVerifiedGeminiModels({ refresh }),
       fetchAllCategories(),
       resolveTargetCategories(settings),
     ])

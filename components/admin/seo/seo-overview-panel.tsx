@@ -74,7 +74,32 @@ export default function SeoOverviewPanel({
   const geminiIntegration = overview.integrations.find((i) => i.provider === "gemini")
   const gscIntegration = overview.integrations.find((i) => i.provider === "gsc")
   const ga4Integration = overview.integrations.find((i) => i.provider === "ga4")
-  const connectedCount = overview.integrations.filter((i) => i.connected).length
+  const connectedCount = overview.integrations.filter(
+    (i) => i.connected && (!i.connectionState || i.connectionState === "connected"),
+  ).length
+
+  const renderGoogleReadiness = (integration?: IntegrationStatus) => {
+    switch (integration?.connectionState) {
+      case "connected":
+        return <span className="text-emerald-700 font-semibold">Connected</span>
+      case "refreshing":
+        return <span className="text-blue-700 font-medium">Refreshing</span>
+      case "reconnection_required":
+        return <span className="text-red-600 font-semibold">Reconnect</span>
+      case "permission_error":
+        return <span className="text-amber-700 font-semibold">Permission Err</span>
+      case "temporarily_unavailable":
+        return <span className="text-amber-700 font-medium">Unavailable</span>
+      case "configuration_missing":
+        return <span className="text-gray-600 font-medium">Not Set Up</span>
+      default:
+        return (
+          <span className={integration?.connected ? "text-emerald-700 font-semibold" : "text-amber-700 font-medium"}>
+            {integration?.connected ? "Connected" : "Optional"}
+          </span>
+        )
+    }
+  }
 
   const isAwaitingApproval = overview.todayRun?.status === "awaiting_approval"
   const isProcessing = overview.todayRun?.status === "processing" || running
@@ -340,15 +365,11 @@ export default function SeoOverviewPanel({
                 </div>
                 <div className="flex items-center justify-between border border-gray-200 rounded-md px-3 py-2">
                   <span className="font-medium text-gray-700">Search Console</span>
-                  <span className={gscIntegration?.connected ? "text-emerald-700 font-semibold" : "text-amber-700 font-medium"}>
-                    {gscIntegration?.connected ? "Connected" : "Optional"}
-                  </span>
+                  {renderGoogleReadiness(gscIntegration)}
                 </div>
                 <div className="flex items-center justify-between border border-gray-200 rounded-md px-3 py-2">
                   <span className="font-medium text-gray-700">Analytics 4</span>
-                  <span className={ga4Integration?.connected ? "text-emerald-700 font-semibold" : "text-amber-700 font-medium"}>
-                    {ga4Integration?.connected ? "Connected" : "Optional"}
-                  </span>
+                  {renderGoogleReadiness(ga4Integration)}
                 </div>
               </div>
               {!geminiIntegration?.connected && (

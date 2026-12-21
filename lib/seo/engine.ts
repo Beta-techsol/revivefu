@@ -992,6 +992,13 @@ export async function runDailySeoOptimization(params: {
         substeps: ["Reused previously validated Gemini output without re-calling API"],
       })
     } else {
+      progressState.telemetry.geminiPrimaryModel = settings.geminiModel
+      progressState.telemetry.geminiModel = settings.geminiModel
+      progressState.telemetry.geminiAttempt = 0
+      progressState.telemetry.geminiMaxAttempts = 6
+      progressState.telemetry.geminiFallbackActivated = false
+      progressState.telemetry.geminiFallbackReason = null
+      progressState.telemetry.geminiTriedModels = []
       progressState.telemetry.geminiStatus = "preparing"
       setStageState(progressState, "gemini_processing", {
         status: "in_progress",
@@ -1013,36 +1020,87 @@ export async function runDailySeoOptimization(params: {
         timeoutMs: remainingBudgetMs,
         hooks: {
           onPromptPrepared: async (model) => {
+            progressState.telemetry.geminiPrimaryModel = model
             progressState.telemetry.geminiModel = model
             progressState.telemetry.geminiStatus = "preparing"
             setStageState(progressState, "gemini_processing", {
               status: "in_progress",
               message: `Prompt ready. Sending generation request to ${model}...`,
-              substeps: [`Target model: ${model}`, "Sending structured SEO generation request"],
+              substeps: [`Primary model: ${model}`, "Sending structured SEO generation request"],
             })
             await persistRunProgress(progressState, checkpoint)
           },
-          onRequestSent: async (model) => {
+          onRequestSent: async (model, attempt, maxAttempts) => {
             progressState.telemetry.geminiCalled = true
             progressState.telemetry.geminiModel = model
-            progressState.telemetry.geminiStatus = "waiting_response"
+            progressState.telemetry.geminiAttempt = attempt
+            progressState.telemetry.geminiMaxAttempts = maxAttempts
+            progressState.telemetry.geminiStatus = progressState.telemetry.geminiFallbackActivated
+              ? "fallback_active"
+              : "waiting_response"
             setStageState(progressState, "gemini_processing", {
               status: "in_progress",
-              message: `Waiting for Gemini AI (${model}) response...`,
-              substeps: [`Request sent to ${model}`, "Awaiting structured JSON response..."],
+              message: progressState.telemetry.geminiFallbackActivated
+                ? `Fallback active — calling ${model} (attempt ${attempt}/${maxAttempts})...`
+                : `Waiting for Gemini AI (${model}, attempt ${attempt}/${maxAttempts})...`,
+              substeps: [
+                `Active model: ${model} (attempt ${attempt}/${maxAttempts})`,
+                progressState.telemetry.geminiFallbackActivated
+                  ? `Fallback reason: ${progressState.telemetry.geminiFallbackReason || "Primary model unavailable"}`
+                  : "Awaiting structured JSON response...",
+              ],
             })
             await persistRunProgress(progressState, checkpoint)
           },
-          onResponseReceived: async () => {
+          onRetry: async (info) => {
+            progressState.telemetry.geminiStatus = "retrying"
+            progressState.telemetry.geminiModel = info.model
+            progressState.telemetry.geminiAttempt = info.attempt
+            progressState.telemetry.geminiMaxAttempts = info.maxAttempts
+            setStageState(progressState, "gemini_processing", {
+              status: "in_progress",
+              message: `Temporary error on ${info.model} (${info.errorCode}). Retrying in ${Math.round(info.delayMs / 1000)}s...`,
+              substeps: [
+                `Model ${info.model} attempt ${info.attempt}/${info.maxAttempts} failed: ${info.reason.slice(0, 120)}`,
+                `Exponential backoff wait: ${(info.delayMs / 1000).toFixed(1)}s before next attempt`,
+              ],
+            })
+            await persistRunProgress(progressState, checkpoint)
+          },
+          onFallback: async (info) => {
+            progressState.telemetry.geminiStatus = "fallback_active"
+            progressState.telemetry.geminiModel = info.toModel
+            progressState.telemetry.geminiAttempt = info.attempt
+            progressState.telemetry.geminiMaxAttempts = info.maxAttempts
+            progressState.telemetry.geminiFallbackActivated = true
+            progressState.telemetry.geminiFallbackReason = `${info.fromModel} failed (${info.errorCode}): ${info.reason.slice(0, 140)}`
+            setStageState(progressState, "gemini_processing", {
+              status: "in_progress",
+              message: `Switching from ${info.fromModel} to fallback model ${info.toModel}...`,
+              substeps: [
+                `Fallback triggered (${info.errorCode})`,
+                `Switching to free-tier compatible model: ${info.toModel}`,
+              ],
+            })
+            await persistRunProgress(progressState, checkpoint)
+          },
+          onAttemptFailed: async (record) => {
+            const list = progressState.telemetry.geminiTriedModels || []
+            progressState.telemetry.geminiTriedModels = [...list, record]
+            await persistRunProgress(progressState, checkpoint)
+          },
+          onResponseReceived: async (model) => {
+            progressState.telemetry.geminiModel = model
             progressState.telemetry.geminiStatus = "validating"
             setStageState(progressState, "gemini_processing", {
               status: "in_progress",
-              message: "Gemini response received. Parsing JSON...",
-              substeps: ["Gemini API response received", "Parsing JSON structure"],
+              message: `Gemini response received from ${model}. Parsing JSON...`,
+              substeps: [`Response received from ${model}`, "Parsing JSON structure"],
             })
             await persistRunProgress(progressState, checkpoint)
           },
-          onValidating: async () => {
+          onValidating: async (model) => {
+            progressState.telemetry.geminiModel = model
             setStageState(progressState, "gemini_processing", {
               status: "in_progress",
               message: "Validating SEO schema, OG/Twitter tags, internal links & HTML...",
@@ -1058,11 +1116,18 @@ export async function runDailySeoOptimization(params: {
       checkpoint.geminiStage = { payload, modelUsed }
       progressState.telemetry.geminiStatus = "succeeded"
       progressState.telemetry.geminiModel = modelUsed
+      progressState.telemetry.geminiAttempt = genRes.attemptsCount
+      progressState.telemetry.geminiFallbackActivated = genRes.fallbackActivated
+      progressState.telemetry.geminiFallbackReason = genRes.fallbackReason
+      progressState.telemetry.geminiTriedModels = genRes.triedModels
       setStageState(progressState, "gemini_processing", {
         status: "completed",
-        message: `Gemini AI (${modelUsed}) output validated cleanly.`,
+        message: genRes.fallbackActivated
+          ? `Gemini AI (${modelUsed}, fallback after ${genRes.attemptsCount} attempt(s)) output validated cleanly.`
+          : `Gemini AI (${modelUsed}) output validated cleanly.`,
         substeps: [
-          `Model used: ${modelUsed}`,
+          `Model used: ${modelUsed}${genRes.fallbackActivated ? ` (primary: ${settings.geminiModel})` : ""}`,
+          `Attempts completed: ${genRes.attemptsCount}`,
           "Full SEO, OG/Twitter, Image SEO & long-form schema verified",
           `Verified ${payload.internalLinks.length} internal link(s), ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image(s)`,
         ],
@@ -1182,7 +1247,16 @@ export async function runDailySeoOptimization(params: {
     } else if (err instanceof GeminiStageError) {
       errorCode = err.code
       safeToRetry = err.code !== "GEMINI_AUTH"
-      if (err.code === "GEMINI_QUOTA_429") progressState.telemetry.geminiStatus = "quota_exceeded"
+      if (err.triedModels && err.triedModels.length > 0) {
+        progressState.telemetry.geminiTriedModels = err.triedModels
+        progressState.telemetry.geminiAttempt = err.triedModels.length
+      }
+      if (err.fallbackActivated) {
+        progressState.telemetry.geminiFallbackActivated = true
+        progressState.telemetry.geminiFallbackReason = err.fallbackReason
+      }
+      if (err.code === "GEMINI_UNAVAILABLE_503") progressState.telemetry.geminiStatus = "service_unavailable"
+      else if (err.code === "GEMINI_QUOTA_429") progressState.telemetry.geminiStatus = "quota_exceeded"
       else if (err.code === "GEMINI_AUTH") progressState.telemetry.geminiStatus = "auth_error"
       else if (err.code === "GEMINI_INVALID_JSON") progressState.telemetry.geminiStatus = "invalid_json"
       else if (err.code === "GEMINI_SCHEMA_VALIDATION") progressState.telemetry.geminiStatus = "validation_failed"
@@ -1229,12 +1303,21 @@ export async function runDailySeoOptimization(params: {
       }
     }
 
+    const httpStatus =
+      errorCode === "GEMINI_QUOTA_429"
+        ? 429
+        : errorCode === "GEMINI_TIMEOUT"
+          ? 504
+          : errorCode === "GEMINI_UNAVAILABLE_503" || errorCode === "GEMINI_SERVER_500"
+            ? 503
+            : 400
+
     throw new SeoRunExecutionError(msg, {
       errorCode,
       failedStage,
       safeToRetry,
       progressState,
-      statusCode: errorCode === "GEMINI_QUOTA_429" ? 429 : errorCode === "GEMINI_TIMEOUT" ? 504 : 400,
+      statusCode: httpStatus,
       errorDetails,
     })
   }

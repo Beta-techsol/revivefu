@@ -1,9 +1,35 @@
-import { getIntegrationRow, getValidGoogleAccessToken, recordIntegrationError } from "./google-oauth"
+import {
+  getIntegrationRow,
+  getValidGoogleAccessToken,
+  recordIntegrationError,
+  recordIntegrationSuccess,
+} from "./google-oauth"
 import { redactErrorMessage } from "./security"
-import type { GscPageMetrics, GscQueryRow } from "./types"
+import type { GscPageMetrics, GscQueryRow, IntegrationConnectionState } from "./types"
+
+export class GoogleApiError extends Error {
+  status?: number
+  oauthErrorCode?: string | null
+
+  constructor(message: string, status?: number, oauthErrorCode?: string | null) {
+    super(message)
+    this.name = "GoogleApiError"
+    this.status = status
+    this.oauthErrorCode = oauthErrorCode
+  }
+}
 
 function formatDate(d: Date): string {
   return d.toISOString().split("T")[0]
+}
+
+export function normalizeGscSite(raw: string): string {
+  const trimmed = String(raw || "").trim()
+  if (trimmed.toLowerCase().startsWith("sc-domain:")) {
+    return `sc-domain:${trimmed.slice("sc-domain:".length).trim().toLowerCase()}`
+  }
+  const lower = trimmed.toLowerCase()
+  return lower.endsWith("/") ? lower : `${lower}/`
 }
 
 export async function getConfiguredGscSiteUrl(): Promise<string> {
@@ -16,68 +42,151 @@ export async function getConfiguredGscSiteUrl(): Promise<string> {
   )
 }
 
-async function queryGscApi(
-  accessToken: string,
-  siteUrl: string,
-  body: Record<string, unknown>,
+async function fetchGscWithAutoRefresh(
+  endpoint: string,
+  tokenHolder: { accessToken: string },
+  init: { method?: "GET" | "POST"; body?: Record<string, unknown> },
+  attemptRefresh = true,
 ): Promise<any> {
-  const encodedSite = encodeURIComponent(siteUrl)
-  const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodedSite}/searchAnalytics/query`
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 8000)
+  const timeout = setTimeout(() => controller.abort(), 10000)
 
   try {
     const resp = await fetch(endpoint, {
-      method: "POST",
+      method: init.method || "GET",
       headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokenHolder.accessToken}`,
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
       },
-      body: JSON.stringify(body),
+      ...(init.body ? { body: JSON.stringify(init.body) } : {}),
       cache: "no-store",
       signal: controller.signal,
     })
 
-    const json = await resp.json()
+    let json: any = {}
+    try {
+      json = await resp.json()
+    } catch {
+      json = {}
+    }
+
+    if (resp.status === 401 && attemptRefresh) {
+      const refreshed = await getValidGoogleAccessToken("gsc", { forceRefresh: true })
+      if (!refreshed.accessToken) {
+        throw new GoogleApiError(
+          refreshed.error || "Google Search Console token expired or revoked.",
+          401,
+          refreshed.errorCode || "invalid_grant",
+        )
+      }
+      tokenHolder.accessToken = refreshed.accessToken
+      return fetchGscWithAutoRefresh(endpoint, tokenHolder, init, false)
+    }
+
     if (!resp.ok) {
       const msg = json?.error?.message || `GSC API HTTP ${resp.status}`
-      throw new Error(msg)
+      const code =
+        json?.error?.status ||
+        json?.error?.errors?.[0]?.reason ||
+        (typeof json?.error === "string" ? json.error : null)
+      throw new GoogleApiError(msg, resp.status, code)
     }
+
     return json
   } finally {
     clearTimeout(timeout)
   }
 }
 
+async function queryGscApi(
+  tokenHolder: { accessToken: string },
+  siteUrl: string,
+  body: Record<string, unknown>,
+): Promise<any> {
+  const encodedSite = encodeURIComponent(siteUrl)
+  const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodedSite}/searchAnalytics/query`
+  return fetchGscWithAutoRefresh(endpoint, tokenHolder, { method: "POST", body })
+}
+
 export async function verifyGscConnection(): Promise<{
   ok: boolean
   siteUrl: string
   sites?: Array<{ siteUrl: string; permissionLevel: string }>
+  siteMatched?: boolean
   error?: string
+  errorCode?: string
+  connectionState?: IntegrationConnectionState
+  requiresReconnect?: boolean
 }> {
   const siteUrl = await getConfiguredGscSiteUrl()
   const tokenRes = await getValidGoogleAccessToken("gsc")
   if (!tokenRes.accessToken) {
-    return { ok: false, siteUrl, error: tokenRes.error || "Not connected" }
+    return {
+      ok: false,
+      siteUrl,
+      error: tokenRes.error || "Not connected",
+      errorCode: tokenRes.errorCode,
+      connectionState: tokenRes.connectionState,
+      requiresReconnect: tokenRes.requiresReconnect,
+    }
   }
 
+  const tokenHolder = { accessToken: tokenRes.accessToken }
+
   try {
-    const resp = await fetch("https://www.googleapis.com/webmasters/v3/sites", {
-      headers: { Authorization: `Bearer ${tokenRes.accessToken}` },
-      cache: "no-store",
-    })
-    const json = await resp.json()
-    if (!resp.ok) {
-      const msg = json?.error?.message || `HTTP ${resp.status}`
-      await recordIntegrationError("gsc", msg)
-      return { ok: false, siteUrl, error: msg }
+    const json = await fetchGscWithAutoRefresh(
+      "https://www.googleapis.com/webmasters/v3/sites",
+      tokenHolder,
+      { method: "GET" },
+    )
+    const sites: Array<{ siteUrl: string; permissionLevel: string }> = Array.isArray(json.siteEntry)
+      ? json.siteEntry
+      : []
+
+    const normalizedTarget = normalizeGscSite(siteUrl)
+    const siteMatched = sites.some((s) => normalizeGscSite(s.siteUrl) === normalizedTarget)
+
+    if (!siteMatched) {
+      const available = sites.map((s) => s.siteUrl).join(", ") || "none"
+      const msg = `Configured Search Console property "${siteUrl}" was not found or your Google account does not have access to it. Available properties: ${available}.`
+      const classified = await recordIntegrationError("gsc", msg, {
+        statusCode: 403,
+        oauthErrorCode: "permission_error",
+      })
+      return {
+        ok: false,
+        siteUrl,
+        sites,
+        siteMatched: false,
+        error: classified.message,
+        errorCode: classified.errorCode,
+        connectionState: classified.connectionState,
+        requiresReconnect: classified.requiresReconnect,
+      }
     }
-    const sites = Array.isArray(json.siteEntry) ? json.siteEntry : []
-    return { ok: true, siteUrl, sites }
+
+    await recordIntegrationSuccess("gsc")
+    return {
+      ok: true,
+      siteUrl,
+      sites,
+      siteMatched: true,
+      connectionState: "connected",
+      requiresReconnect: false,
+    }
   } catch (err) {
     const msg = redactErrorMessage(err)
-    await recordIntegrationError("gsc", msg)
-    return { ok: false, siteUrl, error: msg }
+    const statusCode = err instanceof GoogleApiError ? err.status : undefined
+    const oauthErrorCode = err instanceof GoogleApiError ? err.oauthErrorCode : null
+    const classified = await recordIntegrationError("gsc", msg, { statusCode, oauthErrorCode })
+    return {
+      ok: false,
+      siteUrl,
+      error: classified.message,
+      errorCode: classified.errorCode,
+      connectionState: classified.connectionState,
+      requiresReconnect: classified.requiresReconnect,
+    }
   }
 }
 
@@ -106,15 +215,18 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
     }
   }
 
+  const tokenHolder = { accessToken: tokenRes.accessToken }
+  const productPath = productUrl.replace(/^https?:\/\/(www\.)?[^/]+/, "")
+
   try {
     // 1. Page-level totals
-    const pageSummaryResp = await queryGscApi(tokenRes.accessToken, siteUrl, {
+    const pageSummaryResp = await queryGscApi(tokenHolder, siteUrl, {
       startDate,
       endDate,
       dimensions: ["page"],
       dimensionFilterGroups: [
         {
-          filters: [{ dimension: "page", operator: "contains", expression: productUrl.replace(/^https?:\/\/(www\.)?[^/]+/, "") }],
+          filters: [{ dimension: "page", operator: "contains", expression: productPath }],
         },
       ],
       rowLimit: 5,
@@ -135,13 +247,13 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
     )
 
     // 2. Product-specific search queries
-    const queryResp = await queryGscApi(tokenRes.accessToken, siteUrl, {
+    const queryResp = await queryGscApi(tokenHolder, siteUrl, {
       startDate,
       endDate,
       dimensions: ["query"],
       dimensionFilterGroups: [
         {
-          filters: [{ dimension: "page", operator: "contains", expression: productUrl.replace(/^https?:\/\/(www\.)?[^/]+/, "") }],
+          filters: [{ dimension: "page", operator: "contains", expression: productPath }],
         },
       ],
       rowLimit: 20,
@@ -156,7 +268,7 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
     }))
 
     // 3. Site-wide office queries for semantic discovery
-    const officeResp = await queryGscApi(tokenRes.accessToken, siteUrl, {
+    const officeResp = await queryGscApi(tokenHolder, siteUrl, {
       startDate,
       endDate,
       dimensions: ["query"],
@@ -175,6 +287,8 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
       ctr: Number(((Number(r.ctr) || 0) * 100).toFixed(2)),
       position: Number((Number(r.position) || 0).toFixed(1)),
     }))
+
+    await recordIntegrationSuccess("gsc")
 
     const insufficientData = totals.impressions < 5 && topQueries.length === 0
     return {
@@ -197,11 +311,13 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
     }
   } catch (err) {
     const msg = redactErrorMessage(err)
-    await recordIntegrationError("gsc", msg)
+    const statusCode = err instanceof GoogleApiError ? err.status : undefined
+    const oauthErrorCode = err instanceof GoogleApiError ? err.oauthErrorCode : null
+    const classified = await recordIntegrationError("gsc", msg, { statusCode, oauthErrorCode })
     return {
       available: false,
       insufficientData: true,
-      reason: `Search Console request failed: ${msg}`,
+      reason: `Search Console request failed: ${classified.message}`,
       siteUrl,
       dateRange: { startDate, endDate },
       pageMetrics: { clicks: 0, impressions: 0, ctr: 0, position: null },

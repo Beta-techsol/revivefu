@@ -3,7 +3,7 @@ import { unstable_noStore as noStore } from "next/cache"
 import { z } from "zod"
 import { getIntegrationsSummary } from "@/lib/seo/engine"
 import { verifyGa4Connection } from "@/lib/seo/ga4"
-import { getGeminiClient, listVerifiedGeminiModels } from "@/lib/seo/gemini"
+import { listVerifiedGeminiModels } from "@/lib/seo/gemini"
 import {
   disconnectIntegration,
   resolveOAuthCallbackUrl,
@@ -20,7 +20,7 @@ const noStoreHeaders = {
 }
 
 const actionSchema = z.object({
-  action: z.enum(["test_gemini", "test_gsc", "test_ga4", "update_config", "disconnect"]),
+  action: z.enum(["test_gemini", "refresh_gemini_models", "test_gsc", "test_ga4", "update_config", "disconnect"]),
   provider: z.enum(["gsc", "ga4", "gemini"]).optional(),
   siteUrl: z.string().max(400).optional(),
   propertyId: z.string().max(100).optional(),
@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
 
     const { action, provider, siteUrl, propertyId } = parsed.data
 
-    if (action === "test_gemini") {
+    if (action === "test_gemini" || action === "refresh_gemini_models") {
       if (!process.env.GEMINI_API_KEY?.trim()) {
         return NextResponse.json(
           {
@@ -83,20 +83,24 @@ export async function POST(request: NextRequest) {
           { status: 400, headers: noStoreHeaders },
         )
       }
-      const ai = getGeminiClient()
-      const pager = await ai.models.list({ config: { pageSize: 10 } })
-      const available: string[] = []
-      for await (const m of pager) {
-        if (m.name) available.push(String(m.name).replace(/^models\//, ""))
-      }
-      const verified = await listVerifiedGeminiModels()
+      const verified = await listVerifiedGeminiModels({ refresh: true })
+      const ok = verified.configured && verified.models.length > 0
       return NextResponse.json(
         {
-          success: true,
-          message: `Gemini API connection verified (${available.length} models listed).`,
-          data: { models: verified.models, verificationNote: verified.verificationNote },
+          success: ok,
+          message:
+            action === "refresh_gemini_models"
+              ? `Model catalog refreshed (${verified.models.length} compatible models: ${verified.counts.freeTier} free-tier, ${verified.counts.restricted} restricted, ${verified.counts.paidOnly} paid-tier).`
+              : `Gemini API connection verified (${verified.models.length} compatible models available).`,
+          data: {
+            models: verified.models,
+            verificationNote: verified.verificationNote,
+            counts: verified.counts,
+            fromCache: verified.fromCache,
+            lastFetchedAt: verified.lastFetchedAt,
+          },
         },
-        { headers: noStoreHeaders },
+        { status: ok ? 200 : 400, headers: noStoreHeaders },
       )
     }
 
@@ -139,7 +143,7 @@ export async function POST(request: NextRequest) {
             { status: 400, headers: noStoreHeaders },
           )
         }
-        await saveIntegrationConnection("gsc", { siteUrl: cleanSiteUrl })
+        await saveIntegrationConnection("gsc", { siteUrl: cleanSiteUrl, isConfigOnlyUpdate: true })
       } else if (provider === "ga4") {
         const cleanPropId = (propertyId || "").trim().replace(/^properties\//, "")
         if (!/^\d{5,15}$/.test(cleanPropId)) {
@@ -148,7 +152,7 @@ export async function POST(request: NextRequest) {
             { status: 400, headers: noStoreHeaders },
           )
         }
-        await saveIntegrationConnection("ga4", { propertyId: cleanPropId })
+        await saveIntegrationConnection("ga4", { propertyId: cleanPropId, isConfigOnlyUpdate: true })
       } else {
         return NextResponse.json(
           { success: false, error: "Specify provider ('gsc' or 'ga4') to update." },

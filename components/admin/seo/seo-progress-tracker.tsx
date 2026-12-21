@@ -114,10 +114,16 @@ function formatGeminiStatusLabel(status: RunProgressState["telemetry"]["geminiSt
       return "Preparing Prompt"
     case "waiting_response":
       return "Waiting for Gemini API"
+    case "retrying":
+      return "Retrying (Temporary Error)"
+    case "fallback_active":
+      return "Fallback Model Active"
     case "validating":
       return "Validating JSON Output"
     case "succeeded":
       return "Succeeded"
+    case "service_unavailable":
+      return "Service Unavailable (503)"
     case "quota_exceeded":
       return "Quota / Rate Limit (429)"
     case "auth_error":
@@ -169,8 +175,14 @@ function formatGa4Label(status: RunProgressState["telemetry"]["ga4Status"]): str
 
 function getFailureGuidance(errorCode: string | null, failedStage: SeoStageKey | null): string {
   switch (errorCode) {
+    case "GEMINI_UNAVAILABLE_503":
+      return "All attempted free-tier Gemini models reported temporary high demand (503 UNAVAILABLE) even after automatic retries and model fallback. No changes were saved and today's optimization slot remains open — wait a couple of minutes and retry."
+    case "GEMINI_SERVER_500":
+      return "Gemini returned temporary internal server errors (5xx) across retry and fallback attempts. No product data was modified and today's slot was preserved — safe to retry shortly."
+    case "GEMINI_MODEL_UNAVAILABLE":
+      return "The configured Gemini model (and fallback candidate) was unavailable or unsupported for this API key. Refresh the model list in Integrations & Config and select a free-tier eligible model."
     case "GEMINI_QUOTA_429":
-      return "Gemini API free-tier quota or per-minute rate limit was hit. Wait 1–2 minutes before retrying, or switch to gemini-3.1-flash-lite in Integrations & Config."
+      return "Gemini API free-tier quota or per-minute rate limit was hit across attempted models. Wait 1–2 minutes before retrying, or switch to gemini-3.5-flash-lite in Integrations & Config."
     case "GEMINI_INVALID_JSON":
       return "Gemini returned an incomplete or non-JSON response. No product data was changed and today's optimization slot was not consumed — safe to retry."
     case "GEMINI_SCHEMA_VALIDATION":
@@ -358,11 +370,15 @@ export default function SeoProgressTracker({
         {isRunning && elapsedMs >= 18000 && (
           <Alert className="bg-amber-50 border-amber-200 text-amber-900">
             <Clock className="h-4 w-4 text-amber-600" />
-            <AlertTitle className="text-xs font-semibold">Still Processing — Waiting on External API</AlertTitle>
+            <AlertTitle className="text-xs font-semibold">Still Processing — Automatic Retry &amp; Fallback Active</AlertTitle>
             <AlertDescription className="text-xs text-amber-800">
-              {progress.telemetry.geminiStatus === "waiting_response"
-                ? "Gemini AI is generating structured SEO content. Status updates automatically every ~3.5s with built-in timeout protection."
-                : "Research or database checks are taking slightly longer than usual. Please avoid opening duplicate runs."}
+              {progress.telemetry.geminiStatus === "retrying"
+                ? `Temporary Gemini error detected — backing off and retrying (${progress.telemetry.geminiModel}, attempt ${progress.telemetry.geminiAttempt || 1}/${progress.telemetry.geminiMaxAttempts || 6})...`
+                : progress.telemetry.geminiStatus === "fallback_active"
+                  ? `Primary model was unavailable — automatically switched to ${progress.telemetry.geminiModel}.`
+                  : progress.telemetry.geminiStatus === "waiting_response"
+                    ? "Gemini AI is generating structured SEO content. If a model reports high demand (503), the engine automatically retries and falls back across free-tier models."
+                    : "Research or database checks are taking slightly longer than usual. Please avoid opening duplicate runs."}
             </AlertDescription>
           </Alert>
         )}
@@ -533,9 +549,39 @@ export default function SeoProgressTracker({
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <dt className="text-gray-600">Gemini Model</dt>
-                  <dd className="font-mono text-[11px] text-gray-900">{progress.telemetry.geminiModel}</dd>
+                  <dt className="text-gray-600">
+                    {progress.telemetry.geminiFallbackActivated ? "Final Model Used" : "Gemini Model"}
+                  </dt>
+                  <dd className="font-mono text-[11px] text-gray-900 text-right">{progress.telemetry.geminiModel}</dd>
                 </div>
+
+                {progress.telemetry.geminiPrimaryModel &&
+                  progress.telemetry.geminiPrimaryModel !== progress.telemetry.geminiModel && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-gray-600">Primary Model</dt>
+                      <dd className="font-mono text-[11px] text-gray-500 text-right">
+                        {progress.telemetry.geminiPrimaryModel}
+                      </dd>
+                    </div>
+                  )}
+
+                {typeof progress.telemetry.geminiAttempt === "number" && progress.telemetry.geminiAttempt > 0 && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-gray-600">Retry Attempt</dt>
+                    <dd className="font-semibold tabular-nums text-gray-900">
+                      {progress.telemetry.geminiAttempt} / {progress.telemetry.geminiMaxAttempts || 6}
+                    </dd>
+                  </div>
+                )}
+
+                {progress.telemetry.geminiFallbackActivated && (
+                  <div className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 space-y-0.5">
+                    <div className="font-semibold">Fallback Activated</div>
+                    {progress.telemetry.geminiFallbackReason && (
+                      <div className="text-amber-800 leading-snug">{progress.telemetry.geminiFallbackReason}</div>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-gray-600">Gemini Status</dt>
@@ -543,14 +589,23 @@ export default function SeoProgressTracker({
                     className={`font-medium text-right ${
                       progress.telemetry.geminiStatus === "succeeded"
                         ? "text-emerald-700"
-                        : progress.telemetry.geminiStatus === "waiting_response" ||
-                            progress.telemetry.geminiStatus === "validating"
-                          ? "text-[#C53D39]"
-                          : ["quota_exceeded", "auth_error", "invalid_json", "validation_failed", "timeout", "failed"].includes(
-                                progress.telemetry.geminiStatus,
-                              )
-                            ? "text-red-700"
-                            : "text-gray-600"
+                        : progress.telemetry.geminiStatus === "retrying" ||
+                            progress.telemetry.geminiStatus === "fallback_active"
+                          ? "text-amber-700"
+                          : progress.telemetry.geminiStatus === "waiting_response" ||
+                              progress.telemetry.geminiStatus === "validating"
+                            ? "text-[#C53D39]"
+                            : [
+                                  "service_unavailable",
+                                  "quota_exceeded",
+                                  "auth_error",
+                                  "invalid_json",
+                                  "validation_failed",
+                                  "timeout",
+                                  "failed",
+                                ].includes(progress.telemetry.geminiStatus)
+                              ? "text-red-700"
+                              : "text-gray-600"
                     }`}
                   >
                     {formatGeminiStatusLabel(progress.telemetry.geminiStatus)}
@@ -645,6 +700,25 @@ export default function SeoProgressTracker({
                   <div>currentStage: {progress.currentStage}</div>
                   {productSlug && <div>slug: /product/{productSlug}</div>}
                   {progress.errorCode && <div>errorCode: {progress.errorCode}</div>}
+                  {progress.telemetry.geminiPrimaryModel && (
+                    <div>geminiPrimaryModel: {progress.telemetry.geminiPrimaryModel}</div>
+                  )}
+                  <div>geminiFinalModel: {progress.telemetry.geminiModel}</div>
+                  <div>geminiFallbackActivated: {String(Boolean(progress.telemetry.geminiFallbackActivated))}</div>
+                  {progress.telemetry.geminiTriedModels && progress.telemetry.geminiTriedModels.length > 0 && (
+                    <div className="pt-1 border-t border-gray-100 space-y-1">
+                      <div className="font-semibold text-gray-700">
+                        Attempted Models ({progress.telemetry.geminiTriedModels.length}):
+                      </div>
+                      {progress.telemetry.geminiTriedModels.map((rec, i) => (
+                        <div key={`${rec.model}-${rec.attempt}-${i}`} className="text-[10px] leading-snug">
+                          #{rec.attempt} {rec.model} → {rec.status}
+                          {rec.errorCode ? ` (${rec.errorCode})` : ""} · {formatDuration(rec.durationMs)}
+                          {rec.errorMessage ? ` — ${rec.errorMessage.slice(0, 110)}` : ""}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div>updatedAt: {progress.updatedAt}</div>
                   <div>safeToRetry: {String(progress.safeToRetry)}</div>
                 </div>

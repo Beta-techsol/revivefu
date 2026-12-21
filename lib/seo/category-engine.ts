@@ -294,6 +294,8 @@ export async function approveCategorySeoRun(params: {
   }
 
   const base = run.generatedPayload
+  const activeRun = run
+  let resultRun: CategorySeoRunRecord = activeRun
   const ed = params.edits || {}
   const finalPayload: CategorySeoPayload = {
     ...base,
@@ -333,7 +335,7 @@ export async function approveCategorySeoRun(params: {
     editorialNotes: base.editorialNotes,
   }
 
-  const finalScoreAfter = scoreCategoryGeneratedPayload(run.beforeSnapshot, finalPayload)
+  const finalScoreAfter = scoreCategoryGeneratedPayload(activeRun.beforeSnapshot, finalPayload)
   const historyId = generateUuid()
 
   if (hasDatabaseUrl) {
@@ -343,7 +345,7 @@ export async function approveCategorySeoRun(params: {
         UPDATE categories SET
           seo_source = 'ai',
           updated_at = NOW()
-        WHERE id = ${run.categoryId}
+        WHERE id = ${activeRun.categoryId}
       `
     }
 
@@ -355,12 +357,12 @@ export async function approveCategorySeoRun(params: {
         { field: "focusKeyword", column: "focus_keyword", value: finalPayload.focusKeyword, maxLength: SEO_FIELD_LIMITS.focusKeyword },
         { field: "searchIntent", column: "search_intent", value: finalPayload.searchIntent, maxLength: SEO_FIELD_LIMITS.searchIntent },
         { field: "shortIntro", column: "short_intro", value: finalPayload.shortIntro, maxLength: SEO_FIELD_LIMITS.shortIntro },
-        { field: "canonicalUrl", column: "canonical_url", value: run.beforeSnapshot.canonicalUrl, maxLength: SEO_FIELD_LIMITS.canonicalUrl },
+        { field: "canonicalUrl", column: "canonical_url", value: activeRun.beforeSnapshot.canonicalUrl, maxLength: SEO_FIELD_LIMITS.canonicalUrl },
         { field: "ogTitle", column: "og_title", value: finalPayload.ogTitle, maxLength: SEO_FIELD_LIMITS.ogTitle },
         { field: "ogDescription", column: "og_description", value: finalPayload.ogDescription, maxLength: SEO_FIELD_LIMITS.ogDescription },
         { field: "twitterTitle", column: "twitter_title", value: finalPayload.twitterTitle, maxLength: SEO_FIELD_LIMITS.twitterTitle },
         { field: "twitterDescription", column: "twitter_description", value: finalPayload.twitterDescription, maxLength: SEO_FIELD_LIMITS.twitterDescription },
-        { field: "aiModel", column: "last_model", value: run.aiModel, maxLength: SEO_FIELD_LIMITS.aiModel },
+        { field: "aiModel", column: "last_model", value: activeRun.aiModel, maxLength: SEO_FIELD_LIMITS.aiModel },
         { field: "approvedBy", column: "approved_by", value: params.adminEmail, maxLength: SEO_FIELD_LIMITS.adminIdentifier },
       ],
       async () => {
@@ -375,21 +377,21 @@ export async function approveCategorySeoRun(params: {
             seo_score, score_breakdown, technical_audit,
             last_model, last_optimized_at, approved_by, updated_at
           ) VALUES (
-            ${run.categoryId}, ${finalPayload.seoTitle}, ${finalPayload.metaDescription}, ${finalPayload.focusKeyword},
+            ${activeRun.categoryId}, ${finalPayload.seoTitle}, ${finalPayload.metaDescription}, ${finalPayload.focusKeyword},
             ${JSON.stringify(finalPayload.secondaryKeywords)}::jsonb,
             ${JSON.stringify(finalPayload.longTailKeywords)}::jsonb,
             ${JSON.stringify(finalPayload.semanticKeywords)}::jsonb,
             ${finalPayload.searchIntent}, ${finalPayload.shortIntro}, ${finalPayload.seoContentHtml},
             ${JSON.stringify(finalPayload.faqs)}::jsonb,
             ${JSON.stringify(finalPayload.relatedSearchTerms)}::jsonb,
-            ${run.beforeSnapshot.canonicalUrl},
-            ${finalPayload.ogTitle}, ${finalPayload.ogDescription}, ${run.beforeSnapshot.imageUrl || ""},
-            ${finalPayload.twitterTitle}, ${finalPayload.twitterDescription}, ${run.beforeSnapshot.imageUrl || ""},
+            ${activeRun.beforeSnapshot.canonicalUrl},
+            ${finalPayload.ogTitle}, ${finalPayload.ogDescription}, ${activeRun.beforeSnapshot.imageUrl || ""},
+            ${finalPayload.twitterTitle}, ${finalPayload.twitterDescription}, ${activeRun.beforeSnapshot.imageUrl || ""},
             ${finalPayload.robotsIndex}, ${finalPayload.robotsFollow},
             ${JSON.stringify(finalPayload.internalLinks)}::jsonb,
             ${finalScoreAfter.total}, ${JSON.stringify(finalScoreAfter)}::jsonb,
-            ${JSON.stringify(run.technicalAudit || {})}::jsonb,
-            ${run.aiModel}, NOW(), ${params.adminEmail}, NOW()
+            ${JSON.stringify(activeRun.technicalAudit || {})}::jsonb,
+            ${activeRun.aiModel}, NOW(), ${params.adminEmail}, NOW()
           )
           ON CONFLICT (category_id) DO UPDATE SET
             seo_title = EXCLUDED.seo_title,
@@ -433,13 +435,13 @@ export async function approveCategorySeoRun(params: {
         approved_by = ${params.adminEmail},
         approved_at = NOW(),
         updated_at = NOW()
-      WHERE id = ${run.id}
+      WHERE id = ${activeRun.id}
     `
 
     await executeWithDiagnostics(
       "category_seo_history",
       [
-        { field: "aiModel", column: "ai_model", value: run.aiModel, maxLength: SEO_FIELD_LIMITS.aiModel },
+        { field: "aiModel", column: "ai_model", value: activeRun.aiModel, maxLength: SEO_FIELD_LIMITS.aiModel },
         { field: "adminEmail", column: "admin_email", value: params.adminEmail, maxLength: SEO_FIELD_LIMITS.adminIdentifier },
       ],
       async () => {
@@ -449,10 +451,10 @@ export async function approveCategorySeoRun(params: {
             score_before, score_after, ai_provider, ai_model, approval_status,
             admin_id, admin_email, notes
           ) VALUES (
-            ${historyId}, ${run.categoryId}, ${run.id},
-            ${JSON.stringify({ seoSource: run.beforeSnapshot.seoSource, seoTitle: run.beforeSnapshot.seoTitle })}::jsonb,
+            ${historyId}, ${activeRun.categoryId}, ${activeRun.id},
+            ${JSON.stringify({ seoSource: activeRun.beforeSnapshot.seoSource, seoTitle: activeRun.beforeSnapshot.seoTitle })}::jsonb,
             ${JSON.stringify({ seoTitle: finalPayload.seoTitle, metaDescription: finalPayload.metaDescription })}::jsonb,
-            ${run.scoreBefore}, ${finalScoreAfter.total}, ${run.aiProvider}, ${run.aiModel}, 'approved',
+            ${activeRun.scoreBefore}, ${finalScoreAfter.total}, ${activeRun.aiProvider}, ${activeRun.aiModel}, 'approved',
             ${params.adminId}, ${params.adminEmail},
             ${activationMode === "activate_ai" ? "Approved & activated Category AI SEO" : "Saved Category AI SEO draft (manual kept active)"}
           )
@@ -461,19 +463,19 @@ export async function approveCategorySeoRun(params: {
       hasDatabaseUrl,
     )
 
-    const updatedRows = await sql`SELECT * FROM category_seo_runs WHERE id = ${run.id} LIMIT 1`
-    run = mapDbCategoryRun(updatedRows[0])
+    const updatedRows = await sql`SELECT * FROM category_seo_runs WHERE id = ${activeRun.id} LIMIT 1`
+    resultRun = mapDbCategoryRun(updatedRows[0])
   } else {
     const store = getInMemorySeoStore()
     if (activationMode === "activate_ai") {
-      await sql`UPDATE categories SET seo_source = 'ai' WHERE id = ${run.categoryId}`
+      await sql`UPDATE categories SET seo_source = 'ai' WHERE id = ${activeRun.categoryId}`
     }
-    store.categoryMetadata[run.categoryId] = {
+    store.categoryMetadata[activeRun.categoryId] = {
       ...finalPayload,
       seoScore: finalScoreAfter.total,
       lastOptimizedAt: new Date().toISOString(),
     }
-    const idx = store.categoryRuns.findIndex((r) => r.id === run!.id)
+    const idx = store.categoryRuns.findIndex((r) => r.id === activeRun.id)
     if (idx !== -1) {
       store.categoryRuns[idx] = {
         ...store.categoryRuns[idx],
@@ -484,16 +486,16 @@ export async function approveCategorySeoRun(params: {
         approvedBy: params.adminEmail,
         approvedAt: new Date().toISOString(),
       }
-      run = store.categoryRuns[idx]
+      resultRun = store.categoryRuns[idx]
     }
   }
 
   try {
-    revalidatePath(`/category/${run.beforeSnapshot.slug}`)
+    revalidatePath(`/category/${resultRun.beforeSnapshot.slug}`)
     revalidatePath("/sitemap.xml")
   } catch {}
 
-  return { run, activated: activationMode === "activate_ai" }
+  return { run: resultRun, activated: activationMode === "activate_ai" }
 }
 
 export async function rejectCategorySeoRun(params: {

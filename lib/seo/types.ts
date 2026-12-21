@@ -15,10 +15,26 @@ export interface SeoSettings {
   updatedAt?: string | null
 }
 
+export type IntegrationConnectionState =
+  | "connected"
+  | "refreshing"
+  | "reconnection_required"
+  | "configuration_missing"
+  | "permission_error"
+  | "temporarily_unavailable"
+  | "disconnected"
+
 export interface IntegrationStatus {
   provider: "gsc" | "ga4" | "gemini"
   connected: boolean
   configured: boolean
+  connectionState?: IntegrationConnectionState
+  statusLabel?: string
+  requiresReconnect?: boolean
+  refreshTokenStored?: boolean
+  tokenExpiresAt?: string | null
+  errorCode?: string | null
+  lastCheckedAt?: string | null
   source: "oauth_db" | "env" | "not_configured"
   accountEmail?: string | null
   siteUrl?: string | null
@@ -327,15 +343,34 @@ export interface SeoStageRecord {
   durationMs: number | null
 }
 
+export interface GeminiModelAttemptRecord {
+  model: string
+  attempt: number
+  status: "succeeded" | "failed"
+  errorCode?: string
+  errorMessage?: string
+  durationMs: number
+  timestamp: string
+}
+
 export interface RunTelemetry {
   geminiCalled: boolean
   geminiModel: string
+  geminiPrimaryModel?: string
+  geminiAttempt?: number
+  geminiMaxAttempts?: number
+  geminiFallbackActivated?: boolean
+  geminiFallbackReason?: string | null
+  geminiTriedModels?: GeminiModelAttemptRecord[]
   geminiStatus:
     | "not_called"
     | "preparing"
     | "waiting_response"
+    | "retrying"
+    | "fallback_active"
     | "validating"
     | "succeeded"
+    | "service_unavailable"
     | "quota_exceeded"
     | "auth_error"
     | "invalid_json"

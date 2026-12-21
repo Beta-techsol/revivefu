@@ -8,6 +8,7 @@ import {
   KeyRound,
   Loader2,
   Plug,
+  RefreshCw,
   Save,
   Settings2,
   SlidersHorizontal,
@@ -21,18 +22,89 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { CategoryNode } from "@/lib/seo/categories"
-import type { IntegrationStatus, SeoSettings } from "@/lib/seo/types"
+import type { IntegrationConnectionState, IntegrationStatus, SeoSettings } from "@/lib/seo/types"
 
 interface GeminiModelOption {
   id: string
   displayName: string
   freeTierEligible: boolean
+  tier?: "free_tier" | "paid_only" | "restricted"
   recommended?: boolean
+  inputTokenLimit?: number | null
+  outputTokenLimit?: number | null
   note: string
+}
+
+function getConnectionBadgeMeta(integration?: IntegrationStatus): {
+  label: string
+  className: string
+} {
+  const state: IntegrationConnectionState =
+    integration?.connectionState ||
+    (integration?.connected ? "connected" : integration?.configured ? "disconnected" : "configuration_missing")
+
+  switch (state) {
+    case "connected":
+      return {
+        label: integration?.statusLabel || "Connected",
+        className: "bg-emerald-50 text-emerald-800 border-emerald-200",
+      }
+    case "refreshing":
+      return {
+        label: integration?.statusLabel || "Refreshing",
+        className: "bg-blue-50 text-blue-800 border-blue-200",
+      }
+    case "reconnection_required":
+      return {
+        label: integration?.statusLabel || "Reconnection Required",
+        className: "bg-red-50 text-red-700 border-red-200 font-semibold",
+      }
+    case "permission_error":
+      return {
+        label: integration?.statusLabel || "Permission Error",
+        className: "bg-amber-50 text-amber-800 border-amber-200 font-semibold",
+      }
+    case "temporarily_unavailable":
+      return {
+        label: integration?.statusLabel || "Temporarily Unavailable",
+        className: "bg-amber-50 text-amber-800 border-amber-200",
+      }
+    case "configuration_missing":
+      return {
+        label: integration?.statusLabel || "Configuration Missing",
+        className: "bg-gray-100 text-gray-700 border-gray-300",
+      }
+    default:
+      return {
+        label: integration?.statusLabel || "Disconnected",
+        className: "bg-gray-50 text-gray-600 border-gray-200",
+      }
+  }
+}
+
+function formatVerifiedTimestamp(iso?: string | null): string {
+  if (!iso) return "Never verified"
+  try {
+    return `${new Date(iso).toLocaleString("en-PK", {
+      timeZone: "Asia/Karachi",
+      dateStyle: "medium",
+      timeStyle: "short",
+    })} PKT`
+  } catch {
+    return iso
+  }
 }
 
 interface IntegrationsSettingsPanelProps {
@@ -127,11 +199,6 @@ export default function IntegrationsSettingsPanel({
         body: JSON.stringify(body),
       })
       const json = await res.json()
-      if (!res.ok || !json.success) {
-        onError(json.error || "Action failed.")
-        return
-      }
-      onSuccess(json.message || "Completed.")
       if (json.data?.integrations) {
         setIntegrations(json.data.integrations)
       }
@@ -139,6 +206,12 @@ export default function IntegrationsSettingsPanel({
         setModels(json.data.models)
         setModelNote(json.data.verificationNote || "")
       }
+      if (!res.ok || !json.success) {
+        onError(json.error || json.message || "Action failed.")
+        await onOverviewRefresh()
+        return
+      }
+      onSuccess(json.message || "Completed.")
       await onOverviewRefresh()
     } catch {
       onError("Network error communicating with integrations endpoint.")
@@ -239,6 +312,13 @@ export default function IntegrationsSettingsPanel({
   const gsc = integrations.find((i) => i.provider === "gsc")
   const ga4 = integrations.find((i) => i.provider === "ga4")
   const gemini = integrations.find((i) => i.provider === "gemini")
+  const gscBadge = getConnectionBadgeMeta(gsc)
+  const ga4Badge = getConnectionBadgeMeta(ga4)
+
+  const freeTierModels = models.filter((m) => m.tier === "free_tier" || (!m.tier && m.freeTierEligible))
+  const restrictedModels = models.filter((m) => m.tier === "restricted")
+  const paidModels = models.filter((m) => m.tier === "paid_only" || (!m.tier && !m.freeTierEligible))
+  const selectedModelMeta = models.find((m) => m.id === settings?.geminiModel)
 
   return (
     <div className="space-y-6">
@@ -272,11 +352,8 @@ export default function IntegrationsSettingsPanel({
                 <Plug className="w-4 h-4 text-[#C53D39]" />
                 Google Search Console
               </CardTitle>
-              <Badge
-                variant="outline"
-                className={gsc?.connected ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-gray-50 text-gray-600"}
-              >
-                {gsc?.connected ? "Connected" : gsc?.configured ? "OAuth Client Ready" : "Env Vars Needed"}
+              <Badge variant="outline" className={gscBadge.className}>
+                {gscBadge.label}
               </Badge>
             </div>
             <CardDescription className="text-xs">
@@ -307,14 +384,32 @@ export default function IntegrationsSettingsPanel({
               </div>
             </div>
 
-            <div className="text-xs text-gray-600 space-y-1 bg-gray-50 border border-gray-200 rounded-md p-3">
+            <div className="text-xs text-gray-600 space-y-1.5 bg-gray-50 border border-gray-200 rounded-md p-3">
               <p>
                 <strong>Client Credentials:</strong>{" "}
                 {gsc?.envReady?.clientId && gsc?.envReady?.clientSecret ? (
                   <span className="text-emerald-700 font-medium">Configured in server env</span>
                 ) : (
-                  <span className="text-amber-700">Set GOOGLE_SEARCH_CONSOLE_CLIENT_ID &amp; SECRET in Secrets</span>
+                  <span className="text-amber-700">Set GOOGLE_SEARCH_CONSOLE_CLIENT_ID &amp; SECRET in Vercel Env</span>
                 )}
+              </p>
+              <p>
+                <strong>Permissions:</strong> <code className="bg-white px-1 rounded border border-gray-200">webmasters.readonly</code>
+              </p>
+              <p>
+                <strong>Refresh Token:</strong>{" "}
+                {gsc?.refreshTokenStored ? (
+                  gsc.requiresReconnect ? (
+                    <span className="text-red-700 font-medium">Stored (Expired / Revoked)</span>
+                  ) : (
+                    <span className="text-emerald-700 font-medium">Stored</span>
+                  )
+                ) : (
+                  <span className="text-gray-500">Missing</span>
+                )}
+              </p>
+              <p>
+                <strong>Last Verified:</strong> {formatVerifiedTimestamp(gsc?.lastVerifiedAt || gsc?.lastCheckedAt)}
               </p>
               {gsc?.accountEmail && (
                 <p>
@@ -322,7 +417,7 @@ export default function IntegrationsSettingsPanel({
                 </p>
               )}
               {gsc?.lastError && (
-                <p className="text-red-600">
+                <p className="text-red-600 leading-snug">
                   <strong>Last Error:</strong> {gsc.lastError}
                 </p>
               )}
@@ -336,7 +431,11 @@ export default function IntegrationsSettingsPanel({
                 className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
               >
                 <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
-                Connect Google Search Console
+                {gsc?.requiresReconnect
+                  ? "Reconnect Google Account"
+                  : gsc?.connected
+                    ? "Re-authorize GSC"
+                    : "Connect Google Search Console"}
               </Button>
               <Button
                 variant="outline"
@@ -371,11 +470,8 @@ export default function IntegrationsSettingsPanel({
                 <Plug className="w-4 h-4 text-[#C53D39]" />
                 Google Analytics 4 (GA4)
               </CardTitle>
-              <Badge
-                variant="outline"
-                className={ga4?.connected ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-gray-50 text-gray-600"}
-              >
-                {ga4?.connected ? "Connected" : ga4?.configured ? "OAuth Client Ready" : "Env Vars Needed"}
+              <Badge variant="outline" className={ga4Badge.className}>
+                {ga4Badge.label}
               </Badge>
             </div>
             <CardDescription className="text-xs">
@@ -406,14 +502,32 @@ export default function IntegrationsSettingsPanel({
               </div>
             </div>
 
-            <div className="text-xs text-gray-600 space-y-1 bg-gray-50 border border-gray-200 rounded-md p-3">
+            <div className="text-xs text-gray-600 space-y-1.5 bg-gray-50 border border-gray-200 rounded-md p-3">
               <p>
                 <strong>Client Credentials:</strong>{" "}
                 {ga4?.envReady?.clientId && ga4?.envReady?.clientSecret ? (
                   <span className="text-emerald-700 font-medium">Configured in server env</span>
                 ) : (
-                  <span className="text-amber-700">Set GOOGLE_ANALYTICS_CLIENT_ID &amp; SECRET in Secrets</span>
+                  <span className="text-amber-700">Set GOOGLE_ANALYTICS_CLIENT_ID &amp; SECRET in Vercel Env</span>
                 )}
+              </p>
+              <p>
+                <strong>Permissions:</strong> <code className="bg-white px-1 rounded border border-gray-200">analytics.readonly</code>
+              </p>
+              <p>
+                <strong>Refresh Token:</strong>{" "}
+                {ga4?.refreshTokenStored ? (
+                  ga4.requiresReconnect ? (
+                    <span className="text-red-700 font-medium">Stored (Expired / Revoked)</span>
+                  ) : (
+                    <span className="text-emerald-700 font-medium">Stored</span>
+                  )
+                ) : (
+                  <span className="text-gray-500">Missing</span>
+                )}
+              </p>
+              <p>
+                <strong>Last Verified:</strong> {formatVerifiedTimestamp(ga4?.lastVerifiedAt || ga4?.lastCheckedAt)}
               </p>
               {ga4?.accountEmail && (
                 <p>
@@ -421,7 +535,7 @@ export default function IntegrationsSettingsPanel({
                 </p>
               )}
               {ga4?.lastError && (
-                <p className="text-red-600">
+                <p className="text-red-600 leading-snug">
                   <strong>Last Error:</strong> {ga4.lastError}
                 </p>
               )}
@@ -435,7 +549,11 @@ export default function IntegrationsSettingsPanel({
                 className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
               >
                 <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
-                Connect Google Analytics 4
+                {ga4?.requiresReconnect
+                  ? "Reconnect Google Account"
+                  : ga4?.connected
+                    ? "Re-authorize GA4"
+                    : "Connect Google Analytics 4"}
               </Button>
               <Button
                 variant="outline"
@@ -492,6 +610,19 @@ export default function IntegrationsSettingsPanel({
                 variant="outline"
                 size="sm"
                 disabled={busyKey !== null}
+                onClick={() => runIntegrationAction("refresh_gemini_models", { action: "refresh_gemini_models" })}
+              >
+                {busyKey === "refresh_gemini_models" ? (
+                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                )}
+                Refresh Models
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyKey !== null}
                 onClick={() => runIntegrationAction("test_gemini", { action: "test_gemini" })}
               >
                 {busyKey === "test_gemini" ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null}
@@ -512,19 +643,82 @@ export default function IntegrationsSettingsPanel({
                   <SelectTrigger className="bg-white">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
-                    {models.map((m) => (
-                      <SelectItem key={m.id} value={m.id}>
-                        {m.displayName}
-                      </SelectItem>
-                    ))}
+                  <SelectContent className="max-h-80">
+                    {freeTierModels.length > 0 && (
+                      <SelectGroup>
+                        <SelectLabel className="text-[11px] font-semibold text-emerald-700">
+                          Free-Tier Eligible ({freeTierModels.length})
+                        </SelectLabel>
+                        {freeTierModels.map((m) => (
+                          <SelectItem key={m.id} value={m.id}>
+                            <span className="flex items-center gap-2">
+                              <span>{m.displayName}</span>
+                              {m.recommended && (
+                                <span className="text-[10px] font-semibold text-emerald-700">(Recommended)</span>
+                              )}
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
+                    {restrictedModels.length > 0 && (
+                      <SelectGroup>
+                        <SelectLabel className="text-[11px] font-semibold text-amber-700">
+                          Restricted / Legacy ({restrictedModels.length})
+                        </SelectLabel>
+                        {restrictedModels.map((m) => (
+                          <SelectItem key={m.id} value={m.id} disabled>
+                            {m.displayName} — Restricted
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
+                    {paidModels.length > 0 && (
+                      <SelectGroup>
+                        <SelectLabel className="text-[11px] font-semibold text-gray-500">
+                          Paid-Tier Only ({paidModels.length})
+                        </SelectLabel>
+                        {paidModels.map((m) => (
+                          <SelectItem key={m.id} value={m.id} disabled>
+                            {m.displayName} — Paid Billing Required
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
                   </SelectContent>
                 </Select>
                 <p className="text-[11px] text-gray-500">{modelNote}</p>
               </div>
-              <div className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-md p-3 space-y-1">
-                <p className="font-semibold text-gray-800">Selected Model Details</p>
-                <p>{models.find((m) => m.id === settings.geminiModel)?.note || "Free-tier eligible structured JSON generation."}</p>
+              <div className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-md p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-gray-800">Selected Model Details</p>
+                  <Badge
+                    variant="outline"
+                    className={
+                      selectedModelMeta?.tier === "paid_only"
+                        ? "bg-gray-100 text-gray-700 border-gray-300 text-[10px]"
+                        : selectedModelMeta?.tier === "restricted"
+                          ? "bg-amber-50 text-amber-800 border-amber-200 text-[10px]"
+                          : "bg-emerald-50 text-emerald-800 border-emerald-200 text-[10px]"
+                    }
+                  >
+                    {selectedModelMeta?.tier === "paid_only"
+                      ? "Paid Only"
+                      : selectedModelMeta?.tier === "restricted"
+                        ? "Restricted"
+                        : "Free-Tier Eligible"}
+                  </Badge>
+                </div>
+                <p>{selectedModelMeta?.note || "Free-tier eligible structured JSON generation."}</p>
+                {(selectedModelMeta?.inputTokenLimit || selectedModelMeta?.outputTokenLimit) && (
+                  <p className="text-[11px] text-gray-500 tabular-nums">
+                    Limits: {selectedModelMeta?.inputTokenLimit?.toLocaleString() || "—"} input /{" "}
+                    {selectedModelMeta?.outputTokenLimit?.toLocaleString() || "—"} output tokens
+                  </p>
+                )}
+                <p className="text-[11px] text-gray-500 pt-1 border-t border-gray-200">
+                  Automatic retry (exponential backoff + jitter) and free-tier-only fallback protect SEO generation if the primary model reports 503/429/500 errors.
+                </p>
               </div>
             </div>
           )}

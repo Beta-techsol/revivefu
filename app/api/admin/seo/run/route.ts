@@ -20,12 +20,17 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    let body: { reoptimizeProductId?: string | null; retryRunId?: string | null } = {}
+    let body: { reoptimizeProductId?: string | null; retryRunId?: string | null; phase?: "auto" | "prepare" | "generate" | "preview" } = {}
     try {
       body = await request.json()
     } catch {
       body = {}
     }
+
+    const phase =
+      body.phase === "prepare" || body.phase === "generate" || body.phase === "preview"
+        ? body.phase
+        : "auto"
 
     const configuredTimeout = Number(process.env.SEO_RUN_TIMEOUT_MS)
     const timeoutMs =
@@ -37,6 +42,7 @@ export async function POST(request: NextRequest) {
       adminEmail: auth.admin.email,
       reoptimizeProductId: body.reoptimizeProductId ? String(body.reoptimizeProductId) : null,
       retryRunId: body.retryRunId ? String(body.retryRunId) : null,
+      phase,
       timeoutMs,
     })
 

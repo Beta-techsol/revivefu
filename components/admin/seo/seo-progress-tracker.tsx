@@ -187,6 +187,8 @@ function getFailureGuidance(errorCode: string | null, failedStage: SeoStageKey |
       return "Gemini returned an incomplete or non-JSON response. No product data was changed and today's optimization slot was not consumed — safe to retry."
     case "GEMINI_SCHEMA_VALIDATION":
       return "Gemini's output did not match all required SEO schema fields or limits. No database records were modified — safe to retry."
+    case "PREVIEW_RETRY_READY":
+      return "Your AI-generated SEO content IS safely saved in the database. Preview preparation stopped before finishing — click Retry Preview Preparation to finish locally with 0 extra AI calls."
     case "GEMINI_TIMEOUT":
     case "RUN_TIMEOUT":
       return "The AI request exceeded the serverless timeout window. Today's slot was safely released so you can retry cleanly."
@@ -280,7 +282,16 @@ export default function SeoProgressTracker({
               ) : (
                 <Badge variant="destructive">
                   <AlertCircle className="w-3 h-3 mr-1" />
-                  Run Failed — Slot Preserved
+                  {progress.generatedContentPreserved
+                    ? "Preview Retry Ready — AI Content Saved"
+                    : "Run Failed — Slot Preserved"}
+                </Badge>
+              )}
+
+              {progress.generatedContentPreserved && !isSuccess && (
+                <Badge className="bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-50 text-[11px]">
+                  <CheckCircle2 className="w-3 h-3 mr-1" />
+                  AI Content Preserved
                 </Badge>
               )}
 
@@ -335,7 +346,12 @@ export default function SeoProgressTracker({
                 className="bg-[#C53D39] hover:bg-[#b0322e] text-white font-semibold"
               >
                 <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                {progress.runId ? "Retry Failed Stage (Checkpoint)" : "Retry Safely"}
+                {progress.nextActionLabel ||
+                  (progress.generatedContentPreserved
+                    ? "Retry Preview Preparation (0 AI Calls)"
+                    : progress.runId
+                      ? "Resume From Checkpoint"
+                      : "Retry Safely")}
               </Button>
             )}
             {!isRunning && onDismiss && (
@@ -425,6 +441,12 @@ export default function SeoProgressTracker({
                 </div>
               ) : (
                 <p className="opacity-90">{getFailureGuidance(progress.errorCode, progress.failedStage)}</p>
+              )}
+              {progress.telemetry.skippedCooldownModels && progress.telemetry.skippedCooldownModels.length > 0 && (
+                <p className="opacity-90">
+                  Circuit breaker skipped cooling-down model(s):{" "}
+                  <span className="font-mono">{progress.telemetry.skippedCooldownModels.join(", ")}</span>
+                </p>
               )}
             </AlertDescription>
           </Alert>

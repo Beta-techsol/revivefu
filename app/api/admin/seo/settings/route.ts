@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { unstable_noStore as noStore } from "next/cache"
 import { z } from "zod"
 import { fetchAllCategories, resolveTargetCategories } from "@/lib/seo/categories"
-import { getSeoSettings, updateSeoSettings } from "@/lib/seo/db"
+import { getSeoSettings, listModelHealthRecords, updateSeoSettings } from "@/lib/seo/db"
 import { isAllowedGeminiModel, listVerifiedGeminiModels } from "@/lib/seo/gemini"
 import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
 
@@ -34,10 +34,11 @@ export async function GET(request: NextRequest) {
   try {
     const refresh = request.nextUrl.searchParams.get("refresh") === "true"
     const settings = await getSeoSettings()
-    const [modelsResult, allCategories, resolution] = await Promise.all([
+    const [modelsResult, allCategories, resolution, modelHealth] = await Promise.all([
       listVerifiedGeminiModels({ refresh }),
       fetchAllCategories(),
       resolveTargetCategories(settings),
+      listModelHealthRecords(),
     ])
 
     return NextResponse.json(
@@ -45,7 +46,7 @@ export async function GET(request: NextRequest) {
         success: true,
         data: {
           settings,
-          gemini: modelsResult,
+          gemini: { ...modelsResult, modelHealth },
           categories: {
             all: allCategories,
             roots: resolution.rootCategories,

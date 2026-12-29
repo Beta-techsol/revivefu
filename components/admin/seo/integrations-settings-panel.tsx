@@ -34,7 +34,12 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { CategoryNode } from "@/lib/seo/categories"
-import type { IntegrationConnectionState, IntegrationStatus, SeoSettings } from "@/lib/seo/types"
+import type {
+  GeminiModelHealthRecord,
+  IntegrationConnectionState,
+  IntegrationStatus,
+  SeoSettings,
+} from "@/lib/seo/types"
 
 interface GeminiModelOption {
   id: string
@@ -125,6 +130,7 @@ export default function IntegrationsSettingsPanel({
   const [ga4PropertyId, setGa4PropertyId] = useState("")
 
   const [models, setModels] = useState<GeminiModelOption[]>([])
+  const [modelHealth, setModelHealth] = useState<GeminiModelHealthRecord[]>([])
   const [modelNote, setModelNote] = useState("")
   const [settings, setSettings] = useState<SeoSettings | null>(null)
   const [allCategories, setAllCategories] = useState<CategoryNode[]>([])
@@ -156,6 +162,7 @@ export default function IntegrationsSettingsPanel({
       if (setRes.ok && setJson.success) {
         setSettings(setJson.data.settings)
         setModels(setJson.data.gemini?.models || [])
+        setModelHealth(setJson.data.gemini?.modelHealth || [])
         setModelNote(setJson.data.gemini?.verificationNote || "")
         setAllCategories(setJson.data.categories?.all || [])
         setIncludedIds(setJson.data.categories?.includedIds || [])
@@ -719,6 +726,79 @@ export default function IntegrationsSettingsPanel({
                 <p className="text-[11px] text-gray-500 pt-1 border-t border-gray-200">
                   Automatic retry (exponential backoff + jitter) and free-tier-only fallback protect SEO generation if the primary model reports 503/429/500 errors.
                 </p>
+              </div>
+            </div>
+          )}
+
+          {modelHealth.length > 0 && (
+            <div className="pt-3 border-t border-gray-100 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-gray-800">Recorded Model Health &amp; Circuit Breaker</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-[11px]"
+                  disabled={busyKey !== null}
+                  onClick={async () => {
+                    setBusyKey("reset_cooldown")
+                    try {
+                      const res = await fetch("/api/admin/seo/models/health", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        credentials: "include",
+                        body: JSON.stringify({ action: "reset_cooldown" }),
+                      })
+                      const json = await res.json()
+                      if (res.ok && json.success) {
+                        setModelHealth(json.data?.models || [])
+                        onSuccess("All Gemini model cooldowns cleared.")
+                      } else {
+                        onError(json.error || "Failed to clear cooldowns.")
+                      }
+                    } finally {
+                      setBusyKey(null)
+                    }
+                  }}
+                >
+                  {busyKey === "reset_cooldown" ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : null}
+                  Reset Cooldowns
+                </Button>
+              </div>
+              <div className="overflow-x-auto border border-gray-200 rounded-md">
+                <table className="w-full text-[11px] text-left">
+                  <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
+                    <tr>
+                      <th className="px-2.5 py-1.5 font-medium">Model</th>
+                      <th className="px-2.5 py-1.5 font-medium">Tier</th>
+                      <th className="px-2.5 py-1.5 font-medium">Success Rate</th>
+                      <th className="px-2.5 py-1.5 font-medium">Avg Latency</th>
+                      <th className="px-2.5 py-1.5 font-medium">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 bg-white">
+                    {modelHealth.map((h) => (
+                      <tr key={h.model}>
+                        <td className="px-2.5 py-1.5 font-mono text-gray-800">{h.model}</td>
+                        <td className="px-2.5 py-1.5 capitalize text-gray-600">{h.tier}</td>
+                        <td className="px-2.5 py-1.5 tabular-nums text-gray-700">
+                          {h.successRate !== null ? `${h.successRate}% (${h.successCount}/${h.successCount + h.failureCount})` : "—"}
+                        </td>
+                        <td className="px-2.5 py-1.5 tabular-nums text-gray-700">
+                          {h.avgLatencyMs ? `${(h.avgLatencyMs / 1000).toFixed(1)}s` : "—"}
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          {h.isCoolingDown ? (
+                            <span className="text-amber-700 font-medium">
+                              Cooling down ({h.lastErrorCode || "retry"})
+                            </span>
+                          ) : (
+                            <span className="text-emerald-700 font-medium">Healthy</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

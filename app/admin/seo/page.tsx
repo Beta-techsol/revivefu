@@ -226,6 +226,14 @@ export default function AdminSeoPage() {
           setTrackerVisible(true)
           setRunningDaily(true)
           autoSwitchOnFinishRef.current = false
+        } else if (ovData.todayRun.status === "failed" && ovData.todayRun.progressState) {
+          activeRunIdRef.current = ovData.todayRun.id
+          setLiveProductMeta({
+            name: ovData.todayRun.beforeSnapshot?.name || null,
+            slug: ovData.todayRun.beforeSnapshot?.slug || null,
+          })
+          setLiveProgress(ovData.todayRun.progressState)
+          setTrackerVisible(true)
         }
       }
 
@@ -363,6 +371,64 @@ export default function AdminSeoPage() {
     setStreamingField(null)
   }, [stopPolling])
 
+  const runPreviewPhase = async (targetRunId: string, modelName: string): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/admin/seo/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ runId: targetRunId }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok || !json.success) {
+        const errMsg =
+          json.error ||
+          "AI content is preserved in the database, but preview preparation failed. Click Retry Preview Preparation (0 AI calls)."
+        setRunningDaily(false)
+        setStreamingField(null)
+        setBannerError(errMsg)
+        if (json.progressState) {
+          setLiveProgress(json.progressState)
+        } else {
+          setLiveProgress((prev) =>
+            buildClientFailureFallback(prev, modelName, json.errorCode || "PREVIEW_RETRY_READY", errMsg, "preparing_preview", true),
+          )
+        }
+        await loadDashboardData({ skipProgressAttach: true })
+        return false
+      }
+
+      stopPolling()
+      setRunningDaily(false)
+      setStreamingField(null)
+      if (json.run?.beforeSnapshot) {
+        setLiveProductMeta({
+          name: json.run.beforeSnapshot.name || null,
+          slug: json.run.beforeSnapshot.slug || null,
+        })
+      }
+      if (json.run?.generatedPayload) {
+        setLivePartialPayload(json.run.generatedPayload)
+      }
+      if (json.progressState || json.run?.progressState) {
+        const ps = json.progressState || json.run.progressState
+        setLiveProgress(ps)
+        if (Array.isArray(ps?.streamLog)) setLiveStreamLog(ps.streamLog)
+      }
+      setBannerSuccess(json.message || "SEO draft ready! Review the generated content below and click Save SEO.")
+      await loadDashboardData({ skipProgressAttach: true })
+      return true
+    } catch {
+      const errMsg =
+        "Network interruption while preparing preview. Your AI content is safely preserved — click Retry Preview Preparation (0 AI calls)."
+      setRunningDaily(false)
+      setStreamingField(null)
+      setBannerError(errMsg)
+      await loadDashboardData({ skipProgressAttach: true })
+      return false
+    }
+  }
+
   const handleRunTodaySeo = async (reoptimizeProductId?: string | null, retryRunId?: string | null) => {
     if (runningDaily) return
     clearBanners()
@@ -372,26 +438,144 @@ export default function AdminSeoPage() {
     autoSwitchOnFinishRef.current = true
     activeRunIdRef.current = retryRunId || null
 
-    const modelName = overview?.settings?.geminiModel || "gemini-3.5-flash-lite"
-    const bootstrap = createClientBootstrapProgress(modelName)
+    const modelName = overview?.settings?.geminiModel || "gemini-4-hydrogen"
+    const matchingRun =
+      (retryRunId && overview?.todayRun?.id === retryRunId ? overview.todayRun : null) ||
+      (!reoptimizeProductId && overview?.todayRun?.status === "failed" ? overview.todayRun : null)
+
+    const hasPreservedContent = Boolean(
+      matchingRun &&
+        (matchingRun.generatedContentPreserved ||
+          matchingRun.generatedPayload ||
+          matchingRun.stageCheckpoint?.geminiStage?.payload) &&
+        matchingRun.previewStatus !== "ready",
+    )
+
+    // SHORTCUT: If AI content is already preserved on this run, ONLY run local preview preparation (0 AI calls!).
+    if (hasPreservedContent && matchingRun?.id) {
+      activeRunIdRef.current = matchingRun.id
+      setTrackerVisible(true)
+      setRunningDaily(true)
+      if (matchingRun.progressState) setLiveProgress(matchingRun.progressState)
+      if (matchingRun.generatedPayload) setLivePartialPayload(matchingRun.generatedPayload)
+      await runPreviewPhase(matchingRun.id, modelName)
+      return
+    }
+
+    const hasResearchCheckpoint = Boolean(matchingRun?.stageCheckpoint?.researchStage?.research)
+    const bootstrap = matchingRun?.progressState
+      ? (JSON.parse(JSON.stringify(matchingRun.progressState)) as RunProgressState)
+      : createClientBootstrapProgress(modelName)
+    bootstrap.overallStatus = "processing"
+    bootstrap.errorCode = null
+    bootstrap.errorMessage = null
     setLiveProgress(bootstrap)
-    setLiveStreamLog([])
-    setLivePartialPayload(null)
+    if (!matchingRun) {
+      setLiveStreamLog([])
+      setLivePartialPayload(null)
+    }
     setStreamingField(null)
     setStreamCharsReceived(0)
     setLiveProductMeta(
-      overview?.nextCandidate && !reoptimizeProductId
-        ? { name: overview.nextCandidate.name, slug: overview.nextCandidate.slug }
-        : null,
+      matchingRun?.beforeSnapshot
+        ? { name: matchingRun.beforeSnapshot.name, slug: matchingRun.beforeSnapshot.slug }
+        : overview?.nextCandidate && !reoptimizeProductId
+          ? { name: overview.nextCandidate.name, slug: overview.nextCandidate.slug }
+          : null,
     )
     setTrackerVisible(true)
     setRunningDaily(true)
 
+    let targetRunId: string | null = matchingRun?.id || retryRunId || null
+
+    // PHASE 1: Prepare (Stages 1–4) — skipped if research checkpoint already exists!
+    if (!hasResearchCheckpoint) {
+      try {
+        const prepRes = await fetch("/api/admin/seo/prepare", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            reoptimizeProductId: reoptimizeProductId || null,
+            retryRunId: targetRunId,
+          }),
+        })
+        const prepJson = await prepRes.json().catch(() => ({}))
+
+        if (prepRes.status === 409 && prepJson.status === "in_progress") {
+          const existingRun = prepJson.run
+          if (existingRun?.id) activeRunIdRef.current = existingRun.id
+          if (prepJson.progressState || existingRun?.progressState) {
+            setLiveProgress(prepJson.progressState || existingRun.progressState)
+          }
+          startPolling(existingRun?.id || null)
+          return
+        }
+
+        if (!prepRes.ok || !prepJson.success) {
+          const errMsg = prepJson.error || `Failed to prepare SEO optimization (HTTP ${prepRes.status}).`
+          setRunningDaily(false)
+          setBannerError(errMsg)
+          setLiveProgress(
+            prepJson.progressState ||
+              buildClientFailureFallback(bootstrap, modelName, prepJson.errorCode || "PREPARE_ERROR", errMsg, "selecting_product", true),
+          )
+          await loadDashboardData({ skipProgressAttach: true })
+          return
+        }
+
+        if (prepJson.status === "completed_today" || prepJson.status === "awaiting_approval") {
+          setRunningDaily(false)
+          if (prepJson.progressState) setLiveProgress(prepJson.progressState)
+          setBannerSuccess(prepJson.message)
+          await loadDashboardData({ skipProgressAttach: true })
+          return
+        }
+
+        if (prepJson.status === "no_eligible_products") {
+          setRunningDaily(false)
+          if (prepJson.progressState) setLiveProgress(prepJson.progressState)
+          setBannerError(prepJson.message)
+          return
+        }
+
+        targetRunId = prepJson.run?.id || targetRunId
+        activeRunIdRef.current = targetRunId
+        if (prepJson.run?.beforeSnapshot) {
+          setLiveProductMeta({
+            name: prepJson.run.beforeSnapshot.name || null,
+            slug: prepJson.run.beforeSnapshot.slug || null,
+          })
+        }
+        if (prepJson.progressState) {
+          setLiveProgress(prepJson.progressState)
+          if (Array.isArray(prepJson.progressState.streamLog)) {
+            setLiveStreamLog(prepJson.progressState.streamLog)
+          }
+        }
+      } catch {
+        setRunningDaily(false)
+        const errMsg = "Network error preparing product analysis and research checkpoint. Safe to retry."
+        setBannerError(errMsg)
+        setLiveProgress((prev) =>
+          buildClientFailureFallback(prev, modelName, "PREPARE_NETWORK_ERROR", errMsg, "fetching_research", true),
+        )
+        return
+      }
+    }
+
+    if (pausedByUserRef.current) {
+      setRunningDaily(false)
+      return
+    }
+
+    // PHASE 2: Generate (Stage 5 SSE streaming with immediate durable save of generated_payload)
     const controller = new AbortController()
     streamAbortRef.current = controller
     const clientTimeout = setTimeout(() => controller.abort(new Error("client_timeout")), 62000)
 
     let receivedTerminalEvent = false
+    let generatedReadyForPreview = false
 
     try {
       const res = await fetch("/api/admin/seo/stream", {
@@ -401,7 +585,8 @@ export default function AdminSeoPage() {
         signal: controller.signal,
         body: JSON.stringify({
           reoptimizeProductId: reoptimizeProductId || null,
-          retryRunId: retryRunId || null,
+          retryRunId: targetRunId,
+          phase: "generate",
         }),
       })
 
@@ -416,7 +601,7 @@ export default function AdminSeoPage() {
         setRunningDaily(false)
         setBannerError(errMsg)
         setLiveProgress((prev) =>
-          buildClientFailureFallback(prev, modelName, json.errorCode || "STREAM_ERROR", errMsg, "initializing", true),
+          buildClientFailureFallback(prev, modelName, json.errorCode || "STREAM_ERROR", errMsg, "gemini_processing", true),
         )
         return
       }
@@ -458,7 +643,10 @@ export default function AdminSeoPage() {
           if (eventName === "stage") {
             const pState = payload as RunProgressState
             setLiveProgress(pState)
-            if (pState.runId) activeRunIdRef.current = pState.runId
+            if (pState.runId) {
+              activeRunIdRef.current = pState.runId
+              targetRunId = pState.runId
+            }
             if (Array.isArray(pState.streamLog) && pState.streamLog.length > 0) {
               setLiveStreamLog(pState.streamLog)
             }
@@ -480,8 +668,6 @@ export default function AdminSeoPage() {
             setStreamCharsReceived(Number(payload?.charsReceived) || 0)
           } else if (eventName === "complete") {
             receivedTerminalEvent = true
-            stopPolling()
-            setRunningDaily(false)
             setStreamingField(null)
 
             if (payload.status === "in_progress") {
@@ -495,11 +681,9 @@ export default function AdminSeoPage() {
               return
             }
 
-            if (payload.run?.beforeSnapshot) {
-              setLiveProductMeta({
-                name: payload.run.beforeSnapshot.name || null,
-                slug: payload.run.beforeSnapshot.slug || null,
-              })
+            if (payload.run?.id) {
+              targetRunId = payload.run.id
+              activeRunIdRef.current = payload.run.id
             }
             if (payload.run?.generatedPayload) {
               setLivePartialPayload(payload.run.generatedPayload)
@@ -510,12 +694,18 @@ export default function AdminSeoPage() {
               if (Array.isArray(ps?.streamLog)) setLiveStreamLog(ps.streamLog)
             }
 
-            if (payload.status === "no_eligible_products") {
-              setBannerError(payload.message)
+            if (payload.status === "generated" && targetRunId) {
+              generatedReadyForPreview = true
             } else {
-              setBannerSuccess(payload.message || "SEO draft ready! Review the generated content below and click Save SEO.")
+              stopPolling()
+              setRunningDaily(false)
+              if (payload.status === "no_eligible_products") {
+                setBannerError(payload.message)
+              } else {
+                setBannerSuccess(payload.message || "SEO draft ready! Review the generated content below and click Save SEO.")
+              }
+              await loadDashboardData({ skipProgressAttach: true })
             }
-            await loadDashboardData({ skipProgressAttach: true })
           } else if (eventName === "error") {
             receivedTerminalEvent = true
             stopPolling()
@@ -553,8 +743,18 @@ export default function AdminSeoPage() {
         }
       }
 
+      if (generatedReadyForPreview && targetRunId && !pausedByUserRef.current) {
+        // PHASE 3: Pure local deterministic Stage 6–7 preview preparation (0 AI calls!)
+        await runPreviewPhase(targetRunId, modelName)
+        return
+      }
+
       if (!receivedTerminalEvent && !pausedByUserRef.current) {
         const checked = await pollRunStatusOnce()
+        if (checked.run?.hasDraftPayload && checked.run?.previewStatus !== "ready" && checked.run?.id) {
+          await runPreviewPhase(checked.run.id, modelName)
+          return
+        }
         if (checked.status === "processing") {
           setRunningDaily(true)
           startPolling(checked.run?.id)
@@ -570,8 +770,11 @@ export default function AdminSeoPage() {
         return
       }
 
-      // Network interruption or client timeout: verify live DB state before reporting failure
       const checked = await pollRunStatusOnce()
+      if (checked.run?.hasDraftPayload && checked.run?.previewStatus !== "ready" && checked.run?.id) {
+        await runPreviewPhase(checked.run.id, modelName)
+        return
+      }
       if (checked.status === "processing") {
         setRunningDaily(true)
         startPolling(checked.run?.id)
@@ -586,8 +789,8 @@ export default function AdminSeoPage() {
       setStreamingField(null)
       const isTimeout = err?.name === "AbortError"
       const fallbackMsg = isTimeout
-        ? "Stream stayed open past 62s. Click Check Live Status to confirm whether the draft finished before retrying."
-        : "Connection interrupted while streaming SEO content. Check live status or retry safely."
+        ? "Stream stayed open past 62s. Click Check Live Status to confirm whether AI content was saved before retrying."
+        : "Connection interrupted while streaming SEO content. Check live status or resume safely."
       setBannerError(fallbackMsg)
       setLiveProgress((prev) =>
         buildClientFailureFallback(prev, modelName, "NETWORK_OR_TIMEOUT", fallbackMsg, "gemini_processing", true),

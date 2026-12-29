@@ -356,6 +356,30 @@ export interface GeminiModelAttemptRecord {
   timestamp: string
 }
 
+export type SeoPreviewStatus = "pending" | "ready" | "failed"
+export type SeoExecutionPhase = "auto" | "prepare" | "generate" | "preview"
+
+export interface GeminiModelHealthRecord {
+  model: string
+  tier: "capable" | "lite" | "unknown"
+  successCount: number
+  failureCount: number
+  timeoutCount: number
+  rateLimitCount: number
+  unavailableCount: number
+  consecutiveFailures: number
+  avgLatencyMs: number | null
+  lastLatencyMs: number | null
+  lastErrorCode: string | null
+  lastErrorMessage: string | null
+  cooldownUntil: string | null
+  lastSuccessAt: string | null
+  lastFailureAt: string | null
+  updatedAt: string
+  isCoolingDown: boolean
+  successRate: number | null
+}
+
 export interface RunTelemetry {
   geminiCalled: boolean
   geminiModel: string
@@ -389,6 +413,8 @@ export interface RunTelemetry {
   failedBeforeGemini: boolean | null
   totalDurationMs: number | null
   resumedFromStage?: SeoStageKey | null
+  skippedCooldownModels?: string[]
+  previewAttempts?: number
 }
 
 export interface SeoErrorDetails {
@@ -426,6 +452,14 @@ export interface RunProgressState {
   partialPayload?: Partial<GeneratedSeoPayload> | null
   streamingField?: string | null
   streamCharsReceived?: number
+  completedStages?: SeoStageKey[]
+  previewStatus?: SeoPreviewStatus
+  generatedContentPreserved?: boolean
+  generatedAt?: string | null
+  attemptsCount?: number
+  lastCheckpointAt?: string | null
+  nextActionMode?: "start" | "resume_prepare" | "resume_generate" | "retry_preview" | "review" | "completed"
+  nextActionLabel?: string
 }
 
 export interface RunStageCheckpoint {
@@ -446,6 +480,10 @@ export interface RunStageCheckpoint {
   geminiStage?: {
     payload: GeneratedSeoPayload
     modelUsed: string
+    generatedAt?: string
+    attemptsCount?: number
+    fallbackActivated?: boolean
+    fallbackReason?: string | null
   }
 }
 
@@ -457,6 +495,12 @@ export interface DailyRunRecord {
   currentStage?: SeoStageKey | null
   progressState?: RunProgressState | null
   stageCheckpoint?: RunStageCheckpoint | null
+  completedStages?: SeoStageKey[]
+  previewStatus?: SeoPreviewStatus
+  generatedAt?: string | null
+  attemptsCount?: number
+  lastCheckpointAt?: string | null
+  generatedContentPreserved?: boolean
   selectionReason: string | null
   aiProvider: string
   aiModel: string
@@ -476,6 +520,7 @@ export interface DailyRunRecord {
   startedAt: string
   completedAt: string | null
   approvedAt: string | null
+  updatedAt?: string | null
 }
 
 export interface CategorySeoRunRecord {

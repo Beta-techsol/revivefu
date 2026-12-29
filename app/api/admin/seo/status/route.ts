@@ -53,7 +53,17 @@ export async function GET(request: NextRequest) {
               errorDetails: run.progressState?.errorDetails || null,
               startedAt: run.startedAt,
               completedAt: run.completedAt,
-              hasDraftPayload: Boolean(run.generatedPayload),
+              completedStages: run.completedStages || run.progressState?.completedStages || [],
+              previewStatus: run.previewStatus || run.progressState?.previewStatus || "pending",
+              generatedContentPreserved: Boolean(
+                run.generatedContentPreserved || run.generatedPayload || run.stageCheckpoint?.geminiStage?.payload,
+              ),
+              generatedAt: run.generatedAt || run.progressState?.generatedAt || null,
+              attemptsCount: run.attemptsCount ?? run.progressState?.attemptsCount ?? 0,
+              lastCheckpointAt: run.lastCheckpointAt || run.progressState?.lastCheckpointAt || null,
+              nextActionMode: run.progressState?.nextActionMode || null,
+              nextActionLabel: run.progressState?.nextActionLabel || null,
+              hasDraftPayload: Boolean(run.generatedPayload || run.stageCheckpoint?.geminiStage?.payload),
             }
           : null,
       },

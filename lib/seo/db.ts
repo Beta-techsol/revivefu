@@ -3,6 +3,7 @@ import { sql } from "@/lib/db"
 import type {
   CategorySeoRunRecord,
   DailyRunRecord,
+  GeminiModelHealthRecord,
   IntegrationConnectionState,
   IntegrationStatus,
   KeywordResearchData,
@@ -14,7 +15,7 @@ import type {
 export const hasDatabaseUrl = Boolean(process.env.DATABASE_URL)
 
 export const DEFAULT_SEO_SETTINGS: SeoSettings = {
-  geminiModel: "gemini-3.5-flash-lite",
+  geminiModel: "gemini-4-hydrogen",
   targetCategorySlugs: ["office", "office-furniture"],
   targetCategoryIds: [],
   excludedCategorySlugs: [
@@ -62,6 +63,7 @@ export interface InMemorySeoStore {
   categoryMetadata: Record<string, any>
   categoryRuns: CategorySeoRunRecord[]
   categoryHistory: any[]
+  modelHealth: Record<string, Omit<GeminiModelHealthRecord, "isCoolingDown" | "successRate">>
 }
 
 const globalForSeo = globalThis as unknown as {
@@ -107,7 +109,11 @@ export function getInMemorySeoStore(): InMemorySeoStore {
       categoryMetadata: {},
       categoryRuns: [],
       categoryHistory: [],
+      modelHealth: {},
     }
+  }
+  if (!globalForSeo.__reviveSeoStore.modelHealth) {
+    globalForSeo.__reviveSeoStore.modelHealth = {}
   }
   return globalForSeo.__reviveSeoStore
 }
@@ -385,12 +391,47 @@ export async function ensureSeoSchema(): Promise<void> {
       await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS current_stage VARCHAR(64)`)
       await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS progress_state JSONB NOT NULL DEFAULT '{}'`)
       await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS stage_checkpoint JSONB NOT NULL DEFAULT '{}'`)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS preview_status VARCHAR(32) NOT NULL DEFAULT 'pending'`)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS generated_at TIMESTAMP`)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS attempts_count INTEGER NOT NULL DEFAULT 0`)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS last_checkpoint_at TIMESTAMP`)
+      await execSafeDdl(`ALTER TABLE seo_daily_runs ADD COLUMN IF NOT EXISTS completed_stages JSONB NOT NULL DEFAULT '[]'`)
       await widenCharacterVaryingColumnsToText("seo_daily_runs", [
         "selection_reason",
         "ai_model",
         "initiated_by",
         "approved_by",
       ])
+      await execSafeDdl(`
+        UPDATE seo_daily_runs
+        SET preview_status = 'ready'
+        WHERE status IN ('awaiting_approval', 'approved')
+          AND generated_payload IS NOT NULL
+          AND (preview_status IS NULL OR preview_status = 'pending')
+      `)
+
+      await execSafeDdl(`
+        CREATE TABLE IF NOT EXISTS seo_model_health (
+          model TEXT PRIMARY KEY,
+          tier VARCHAR(32) NOT NULL DEFAULT 'capable',
+          success_count INTEGER NOT NULL DEFAULT 0,
+          failure_count INTEGER NOT NULL DEFAULT 0,
+          timeout_count INTEGER NOT NULL DEFAULT 0,
+          rate_limit_count INTEGER NOT NULL DEFAULT 0,
+          unavailable_count INTEGER NOT NULL DEFAULT 0,
+          consecutive_failures INTEGER NOT NULL DEFAULT 0,
+          avg_latency_ms INTEGER,
+          last_latency_ms INTEGER,
+          last_error_code VARCHAR(64),
+          last_error_message TEXT,
+          cooldown_until TIMESTAMP,
+          last_success_at TIMESTAMP,
+          last_failure_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `)
+      await execSafeDdl(`CREATE INDEX IF NOT EXISTS idx_seo_model_health_cooldown ON seo_model_health(cooldown_until)`)
 
       await sql`
         CREATE UNIQUE INDEX IF NOT EXISTS idx_seo_daily_runs_one_active_per_day
@@ -400,6 +441,7 @@ export async function ensureSeoSchema(): Promise<void> {
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_daily_runs_date ON seo_daily_runs(run_date DESC)`
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_daily_runs_product ON seo_daily_runs(product_id)`
       await sql`CREATE INDEX IF NOT EXISTS idx_seo_daily_runs_status ON seo_daily_runs(status)`
+      await execSafeDdl(`CREATE INDEX IF NOT EXISTS idx_seo_daily_runs_updated_at ON seo_daily_runs(updated_at DESC)`)
 
       await execSafeDdl(`
         CREATE TABLE IF NOT EXISTS seo_metadata (
@@ -992,4 +1034,263 @@ export function buildIntegrationSummary(
 
 export function generateUuid(): string {
   return crypto.randomUUID()
+}
+
+function decorateModelHealth(
+  raw: Omit<GeminiModelHealthRecord, "isCoolingDown" | "successRate">,
+): GeminiModelHealthRecord {
+  const total = raw.successCount + raw.failureCount
+  const cooldownMs = raw.cooldownUntil ? new Date(raw.cooldownUntil).getTime() : 0
+  return {
+    ...raw,
+    isCoolingDown: Boolean(cooldownMs && cooldownMs > Date.now()),
+    successRate: total > 0 ? Math.round((raw.successCount / total) * 100) : null,
+  }
+}
+
+function mapModelHealthRow(row: any): GeminiModelHealthRecord {
+  return decorateModelHealth({
+    model: String(row.model),
+    tier: row.tier === "lite" ? "lite" : row.tier === "unknown" ? "unknown" : "capable",
+    successCount: Number(row.success_count) || 0,
+    failureCount: Number(row.failure_count) || 0,
+    timeoutCount: Number(row.timeout_count) || 0,
+    rateLimitCount: Number(row.rate_limit_count) || 0,
+    unavailableCount: Number(row.unavailable_count) || 0,
+    consecutiveFailures: Number(row.consecutive_failures) || 0,
+    avgLatencyMs: row.avg_latency_ms !== null && row.avg_latency_ms !== undefined ? Number(row.avg_latency_ms) : null,
+    lastLatencyMs:
+      row.last_latency_ms !== null && row.last_latency_ms !== undefined ? Number(row.last_latency_ms) : null,
+    lastErrorCode: row.last_error_code ? String(row.last_error_code) : null,
+    lastErrorMessage: row.last_error_message ? String(row.last_error_message) : null,
+    cooldownUntil: row.cooldown_until ? new Date(row.cooldown_until).toISOString() : null,
+    lastSuccessAt: row.last_success_at ? new Date(row.last_success_at).toISOString() : null,
+    lastFailureAt: row.last_failure_at ? new Date(row.last_failure_at).toISOString() : null,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+  })
+}
+
+export async function listModelHealthRecords(): Promise<GeminiModelHealthRecord[]> {
+  try {
+    await ensureSeoSchema()
+    if (!hasDatabaseUrl) {
+      const store = getInMemorySeoStore()
+      return Object.values(store.modelHealth || {})
+        .map(decorateModelHealth)
+        .sort((a, b) => a.model.localeCompare(b.model))
+    }
+    const rows = await sql`SELECT * FROM seo_model_health ORDER BY model ASC`
+    return (rows || []).map(mapModelHealthRow)
+  } catch {
+    return []
+  }
+}
+
+export async function getModelHealthMap(): Promise<Record<string, GeminiModelHealthRecord>> {
+  const list = await listModelHealthRecords()
+  const map: Record<string, GeminiModelHealthRecord> = {}
+  for (const rec of list) map[rec.model] = rec
+  return map
+}
+
+function computeModelCooldownMs(errorCode: string | undefined, consecutiveFailures: number): number {
+  const step = Math.max(0, Math.min(3, consecutiveFailures - 1))
+  switch (errorCode) {
+    case "GEMINI_MODEL_UNAVAILABLE":
+      return 6 * 60 * 60 * 1000 // 6h for 404 / unsupported
+    case "GEMINI_QUOTA_429":
+      return [60_000, 180_000, 600_000, 1_200_000][step] // 1m -> 3m -> 10m -> 20m
+    case "GEMINI_TIMEOUT":
+    case "GEMINI_UNAVAILABLE_503":
+    case "GEMINI_SERVER_500":
+      return [120_000, 300_000, 900_000, 1_800_000][step] // 2m -> 5m -> 15m -> 30m
+    case "GEMINI_INVALID_JSON":
+    case "GEMINI_SCHEMA_VALIDATION":
+      return consecutiveFailures >= 2 ? 90_000 : 0
+    default:
+      return consecutiveFailures >= 2 ? 120_000 : 0
+  }
+}
+
+export async function recordModelAttemptOutcome(params: {
+  model: string
+  tier?: "capable" | "lite" | "unknown"
+  success: boolean
+  latencyMs: number
+  errorCode?: string
+  errorMessage?: string
+}): Promise<void> {
+  try {
+    await ensureSeoSchema()
+    const model = params.model.replace(/^models\//, "").trim()
+    if (!model) return
+    const tier = params.tier || (/flash-lite|lite/i.test(model) ? "lite" : "capable")
+    const latencyMs = Math.max(1, Math.round(params.latencyMs || 1))
+    const nowIso = new Date().toISOString()
+
+    if (!hasDatabaseUrl) {
+      const store = getInMemorySeoStore()
+      const prev = store.modelHealth[model] || {
+        model,
+        tier,
+        successCount: 0,
+        failureCount: 0,
+        timeoutCount: 0,
+        rateLimitCount: 0,
+        unavailableCount: 0,
+        consecutiveFailures: 0,
+        avgLatencyMs: null,
+        lastLatencyMs: null,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        cooldownUntil: null,
+        lastSuccessAt: null,
+        lastFailureAt: null,
+        updatedAt: nowIso,
+      }
+      if (params.success) {
+        const nextSuccess = prev.successCount + 1
+        const nextAvg =
+          prev.avgLatencyMs === null
+            ? latencyMs
+            : Math.round((prev.avgLatencyMs * prev.successCount + latencyMs) / nextSuccess)
+        store.modelHealth[model] = {
+          ...prev,
+          tier,
+          successCount: nextSuccess,
+          consecutiveFailures: 0,
+          avgLatencyMs: nextAvg,
+          lastLatencyMs: latencyMs,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          cooldownUntil: null,
+          lastSuccessAt: nowIso,
+          updatedAt: nowIso,
+        }
+      } else {
+        const nextConsec = prev.consecutiveFailures + 1
+        const cooldownMs = computeModelCooldownMs(params.errorCode, nextConsec)
+        store.modelHealth[model] = {
+          ...prev,
+          tier,
+          failureCount: prev.failureCount + 1,
+          timeoutCount: prev.timeoutCount + (params.errorCode === "GEMINI_TIMEOUT" ? 1 : 0),
+          rateLimitCount: prev.rateLimitCount + (params.errorCode === "GEMINI_QUOTA_429" ? 1 : 0),
+          unavailableCount:
+            prev.unavailableCount +
+            (params.errorCode === "GEMINI_UNAVAILABLE_503" || params.errorCode === "GEMINI_SERVER_500" ? 1 : 0),
+          consecutiveFailures: nextConsec,
+          lastLatencyMs: latencyMs,
+          lastErrorCode: params.errorCode || "GEMINI_ERROR",
+          lastErrorMessage: (params.errorMessage || "").slice(0, 500) || null,
+          cooldownUntil: cooldownMs > 0 ? new Date(Date.now() + cooldownMs).toISOString() : prev.cooldownUntil,
+          lastFailureAt: nowIso,
+          updatedAt: nowIso,
+        }
+      }
+      return
+    }
+
+    if (params.success) {
+      await sql`
+        INSERT INTO seo_model_health (
+          model, tier, success_count, failure_count, timeout_count, rate_limit_count, unavailable_count,
+          consecutive_failures, avg_latency_ms, last_latency_ms, last_error_code, last_error_message,
+          cooldown_until, last_success_at, updated_at
+        ) VALUES (
+          ${model}, ${tier}, 1, 0, 0, 0, 0,
+          0, ${latencyMs}, ${latencyMs}, NULL, NULL,
+          NULL, NOW(), NOW()
+        )
+        ON CONFLICT (model) DO UPDATE SET
+          tier = EXCLUDED.tier,
+          success_count = seo_model_health.success_count + 1,
+          consecutive_failures = 0,
+          avg_latency_ms = CASE
+            WHEN seo_model_health.avg_latency_ms IS NULL THEN ${latencyMs}
+            ELSE ROUND((seo_model_health.avg_latency_ms * seo_model_health.success_count + ${latencyMs})::numeric / (seo_model_health.success_count + 1))::integer
+          END,
+          last_latency_ms = ${latencyMs},
+          last_error_code = NULL,
+          last_error_message = NULL,
+          cooldown_until = NULL,
+          last_success_at = NOW(),
+          updated_at = NOW()
+      `
+    } else {
+      const existing = await sql`SELECT consecutive_failures FROM seo_model_health WHERE model = ${model} LIMIT 1`
+      const nextConsec = (Number(existing?.[0]?.consecutive_failures) || 0) + 1
+      const cooldownMs = computeModelCooldownMs(params.errorCode, nextConsec)
+      const cooldownIso = cooldownMs > 0 ? new Date(Date.now() + cooldownMs).toISOString() : null
+      const timeoutInc = params.errorCode === "GEMINI_TIMEOUT" ? 1 : 0
+      const rateInc = params.errorCode === "GEMINI_QUOTA_429" ? 1 : 0
+      const unavailInc =
+        params.errorCode === "GEMINI_UNAVAILABLE_503" || params.errorCode === "GEMINI_SERVER_500" ? 1 : 0
+      const errMsg = (params.errorMessage || "").slice(0, 500)
+
+      await sql`
+        INSERT INTO seo_model_health (
+          model, tier, success_count, failure_count, timeout_count, rate_limit_count, unavailable_count,
+          consecutive_failures, last_latency_ms, last_error_code, last_error_message,
+          cooldown_until, last_failure_at, updated_at
+        ) VALUES (
+          ${model}, ${tier}, 0, 1, ${timeoutInc}, ${rateInc}, ${unavailInc},
+          ${nextConsec}, ${latencyMs}, ${params.errorCode || "GEMINI_ERROR"}, ${errMsg},
+          ${cooldownIso}::timestamp, NOW(), NOW()
+        )
+        ON CONFLICT (model) DO UPDATE SET
+          tier = EXCLUDED.tier,
+          failure_count = seo_model_health.failure_count + 1,
+          timeout_count = seo_model_health.timeout_count + ${timeoutInc},
+          rate_limit_count = seo_model_health.rate_limit_count + ${rateInc},
+          unavailable_count = seo_model_health.unavailable_count + ${unavailInc},
+          consecutive_failures = ${nextConsec},
+          last_latency_ms = ${latencyMs},
+          last_error_code = ${params.errorCode || "GEMINI_ERROR"},
+          last_error_message = ${errMsg},
+          cooldown_until = ${cooldownIso}::timestamp,
+          last_failure_at = NOW(),
+          updated_at = NOW()
+      `
+    }
+  } catch {
+    // Health telemetry must never abort a generation run
+  }
+}
+
+export async function clearModelCooldown(model?: string): Promise<void> {
+  try {
+    await ensureSeoSchema()
+    if (!hasDatabaseUrl) {
+      const store = getInMemorySeoStore()
+      if (model) {
+        const key = model.replace(/^models\//, "").trim()
+        if (store.modelHealth[key]) {
+          store.modelHealth[key].cooldownUntil = null
+          store.modelHealth[key].consecutiveFailures = 0
+        }
+      } else {
+        for (const rec of Object.values(store.modelHealth)) {
+          rec.cooldownUntil = null
+          rec.consecutiveFailures = 0
+        }
+      }
+      return
+    }
+    if (model) {
+      const key = model.replace(/^models\//, "").trim()
+      await sql`
+        UPDATE seo_model_health
+        SET cooldown_until = NULL, consecutive_failures = 0, updated_at = NOW()
+        WHERE model = ${key}
+      `
+    } else {
+      await sql`
+        UPDATE seo_model_health
+        SET cooldown_until = NULL, consecutive_failures = 0, updated_at = NOW()
+      `
+    }
+  } catch {
+    // ignore
+  }
 }

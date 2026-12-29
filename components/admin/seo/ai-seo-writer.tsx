@@ -283,6 +283,20 @@ export default function AiSeoWriter({
   const activeModelName = liveProgress?.telemetry?.geminiModel || todayRun?.aiModel || geminiModel
   const dimText = formatDimensions(displayProduct?.dimensions)
   const retryTargetId = todayRun?.status === "failed" ? todayRun.id : liveProgress?.runId || null
+  const contentPreserved = Boolean(
+    todayRun?.generatedContentPreserved ||
+      todayRun?.generatedPayload ||
+      todayRun?.stageCheckpoint?.geminiStage?.payload ||
+      liveProgress?.generatedContentPreserved,
+  )
+  const retryButtonLabel =
+    todayRun?.progressState?.nextActionLabel ||
+    liveProgress?.nextActionLabel ||
+    (contentPreserved ? "Retry Preview Preparation (0 AI Calls)" : "Resume From Checkpoint")
+  const fallbackReason =
+    liveProgress?.telemetry?.geminiFallbackReason ||
+    todayRun?.progressState?.telemetry?.geminiFallbackReason ||
+    null
   const hasAnyContent = Boolean(
     activePayload &&
       (activePayload.seoTitle ||
@@ -378,7 +392,7 @@ export default function AiSeoWriter({
                   className="bg-gradient-to-r from-[#C53D39] to-[#d95b38] hover:opacity-95 text-white font-semibold shadow-sm"
                 >
                   <RefreshCw className="w-4 h-4 mr-1.5" />
-                  Retry Failed Stage
+                  {retryButtonLabel}
                 </Button>
               ) : alreadyCompletedToday ? (
                 <Button
@@ -567,11 +581,23 @@ export default function AiSeoWriter({
           )}
 
           {isFailed && !paused && (
-            <Alert variant="destructive">
-              <AlertCircle className="h-4 w-4" />
-              <AlertTitle>Generation Stopped — Safe to Retry</AlertTitle>
-              <AlertDescription>
-                {todayRun?.errorMessage || liveProgress?.errorMessage || "An error occurred before finishing."} Today&apos;s optimization slot was NOT consumed.
+            <Alert variant={contentPreserved ? "default" : "destructive"} className={contentPreserved ? "bg-amber-50 border-amber-300 text-amber-950" : undefined}>
+              <AlertCircle className={`h-4 w-4 ${contentPreserved ? "text-amber-700" : ""}`} />
+              <AlertTitle>
+                {contentPreserved
+                  ? "AI Content Preserved — Ready to Finish Preview (0 Extra AI Calls)"
+                  : "Generation Stopped — Safe to Resume"}
+              </AlertTitle>
+              <AlertDescription className="space-y-1">
+                <p>
+                  {todayRun?.errorMessage || liveProgress?.errorMessage || "An error occurred before finishing."}{" "}
+                  Today&apos;s optimization slot was NOT consumed.
+                </p>
+                {fallbackReason && (
+                  <p className="text-xs opacity-90">
+                    <strong>Fallback note:</strong> {fallbackReason}
+                  </p>
+                )}
               </AlertDescription>
             </Alert>
           )}

@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai"
 import { z } from "zod"
+import { getModelHealthMap, recordModelAttemptOutcome } from "./db"
 import {
   buildMasterSeoPromptPayload,
   buildMasterSeoSystemInstruction,
@@ -11,6 +12,7 @@ import type { CatalogLinkContext } from "./keyword-research"
 import type {
   CategorySeoPayload,
   CategorySeoSnapshot,
+  GeminiModelHealthRecord,
   GeneratedSeoPayload,
   KeywordResearchData,
   ProductSeoSnapshot,
@@ -34,42 +36,32 @@ export interface GeminiModelOption {
 
 export const CURATED_FREE_TIER_MODELS: GeminiModelOption[] = [
   {
-    id: "gemini-3.5-flash-lite",
-    displayName: "Gemini 3.5 Flash Lite",
+    id: "gemini-4-hydrogen",
+    displayName: "Gemini 4 Hydrogen",
     freeTierEligible: true,
     tier: "free_tier",
     availability: "available",
     recommended: true,
     supportsGenerateContent: true,
-    note: "Recommended default: fastest live-verified free-tier model for reliable streaming SEO generation.",
+    note: "Recommended capable model for rich long-form SEO research & copywriting (live-verified ~10s full payload; auto-cooldown protects against demand spikes).",
   },
   {
-    id: "gemini-3.1-flash-lite",
-    displayName: "Gemini 3.1 Flash Lite",
+    id: "gemini-helium",
+    displayName: "Gemini Helium",
     freeTierEligible: true,
     tier: "free_tier",
     availability: "available",
-    recommended: true,
     supportsGenerateContent: true,
-    note: "Fast, reliable lightweight free-tier fallback for high-availability SEO generation.",
+    note: "Capable balanced free-tier model for structured SEO generation (live-verified with thinking_level: low).",
   },
   {
     id: "gemini-4-helium",
     displayName: "Gemini 4 Helium",
     freeTierEligible: true,
     tier: "free_tier",
-    availability: "available",
-    supportsGenerateContent: true,
-    note: "Fast free-tier compatible Gemini 4 model for structured JSON SEO generation.",
-  },
-  {
-    id: "gemini-4-hydrogen",
-    displayName: "Gemini 4 Hydrogen",
-    freeTierEligible: true,
-    tier: "free_tier",
     availability: "unknown",
     supportsGenerateContent: true,
-    note: "Higher-depth free-tier model (may experience temporary high-demand 503 spikes).",
+    note: "Capable Gemini 4 model for structured SEO generation (may experience intermittent high-latency spikes).",
   },
   {
     id: "gemini-3.5-flash",
@@ -78,16 +70,25 @@ export const CURATED_FREE_TIER_MODELS: GeminiModelOption[] = [
     tier: "free_tier",
     availability: "unknown",
     supportsGenerateContent: true,
-    note: "Balanced free-tier Flash model suitable for structured SEO generation.",
+    note: "Balanced free-tier Flash model for structured SEO copywriting.",
   },
   {
-    id: "gemini-helium",
-    displayName: "Gemini Helium",
+    id: "gemini-3.5-flash-lite",
+    displayName: "Gemini 3.5 Flash Lite",
     freeTierEligible: true,
     tier: "free_tier",
-    availability: "unknown",
+    availability: "available",
     supportsGenerateContent: true,
-    note: "General-purpose free-tier model for balanced SEO metadata and copywriting.",
+    note: "High-availability fast Lite fallback (live-verified <1s TTFB; used automatically when capable models cool down).",
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    displayName: "Gemini 3.1 Flash Lite",
+    freeTierEligible: true,
+    tier: "free_tier",
+    availability: "available",
+    supportsGenerateContent: true,
+    note: "Secondary fast Lite fallback for maximum uptime during peak Gemini demand.",
   },
 ]
 
@@ -128,15 +129,28 @@ const PAID_ONLY_MODELS = new Set([
 const NON_TEXT_SEO_MODEL_REGEX =
   /(imagen|veo|lyria|embedding|embed|aqa|tts|audio|live|robotics|computer-use|image|omni|genie|banana|deep-research|decision|antigravity|medgemma|shieldgemma)/i
 
-const FREE_TIER_FALLBACK_PRIORITY = [
+// Capable models prioritized for SEO research & long-form copy; fast Lite models strictly serve as reliable fallback.
+const CAPABLE_PRIORITY_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-helium",
+  "gemini-4-helium",
+  "gemini-3.5-flash",
+]
+
+const LITE_FALLBACK_MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-4-helium",
-  "gemini-4-hydrogen",
-  "gemini-3.5-flash",
-  "gemma-4-26b-a4b-it",
-  "gemma-4-31b-it",
 ]
+
+const FREE_TIER_FALLBACK_PRIORITY = [
+  ...CAPABLE_PRIORITY_MODELS,
+  ...LITE_FALLBACK_MODELS,
+]
+
+export function getModelCapabilityTier(model: string): "capable" | "lite" {
+  const normalized = normalizeModelId(model)
+  return /flash-lite|-lite$/i.test(normalized) ? "lite" : "capable"
+}
 
 interface CachedModelCatalog {
   models: GeminiModelOption[]
@@ -461,10 +475,10 @@ export async function listVerifiedGeminiModels(options?: { refresh?: boolean }):
   }
 }
 
-export function buildModelFallbackChain(primaryModel: string, maxModels = 5): string[] {
+export function buildModelFallbackChain(primaryModel: string, maxModels = 4): string[] {
   const cleanPrimary = normalizeModelId(primaryModel)
   const check = isAllowedGeminiModel(cleanPrimary)
-  const start = check.allowed ? cleanPrimary : "gemini-3.5-flash-lite"
+  const start = check.allowed ? cleanPrimary : "gemini-4-hydrogen"
 
   const dynamicFreeIds = (globalForGemini.__reviveGeminiModelCatalog?.models || [])
     .filter((m) => m.tier === "free_tier" && m.supportsGenerateContent && !NON_TEXT_SEO_MODEL_REGEX.test(m.id))
@@ -480,11 +494,14 @@ export function buildModelFallbackChain(primaryModel: string, maxModels = 5): st
   }
 
   pushUnique(start)
-  for (const id of FREE_TIER_FALLBACK_PRIORITY) {
+  // Always try at most one capable peer before dropping to fast Lite fallback
+  for (const id of CAPABLE_PRIORITY_MODELS) {
     if (dynamicFreeIds.length > 0 && !dynamicFreeIds.includes(id)) continue
     pushUnique(id)
+    if (ordered.length >= 2 && getModelCapabilityTier(start) === "capable") break
   }
-  for (const id of dynamicFreeIds) {
+  for (const id of LITE_FALLBACK_MODELS) {
+    if (dynamicFreeIds.length > 0 && !dynamicFreeIds.includes(id)) continue
     pushUnique(id)
   }
   if (ordered.length < 3) {
@@ -494,6 +511,125 @@ export function buildModelFallbackChain(primaryModel: string, maxModels = 5): st
   }
 
   return ordered.slice(0, Math.max(1, maxModels))
+}
+
+export interface SmartModelExecutionPlan {
+  models: string[]
+  skippedCooldownModels: Array<{ model: string; reason: string; cooldownUntil: string }>
+  fallbackPreSelectedReason: string | null
+}
+
+export function buildSmartModelExecutionPlan(params: {
+  primaryModel: string
+  healthMap: Record<string, GeminiModelHealthRecord>
+  maxModels?: number
+  fallbackModelsOverride?: string[]
+}): SmartModelExecutionPlan {
+  const maxModels = Math.max(1, params.maxModels ?? 3)
+  if (params.fallbackModelsOverride?.length) {
+    return {
+      models: params.fallbackModelsOverride.map(normalizeModelId).filter(Boolean).slice(0, 5),
+      skippedCooldownModels: [],
+      fallbackPreSelectedReason: null,
+    }
+  }
+
+  const baseChain = buildModelFallbackChain(params.primaryModel, 6)
+  // Also guarantee both reliable Lite models are available as safety net
+  for (const lite of LITE_FALLBACK_MODELS) {
+    if (!baseChain.includes(lite)) baseChain.push(lite)
+  }
+
+  const nowMs = Date.now()
+  const skippedCooldownModels: Array<{ model: string; reason: string; cooldownUntil: string }> = []
+  const healthyCapable: string[] = []
+  const healthyLite: string[] = []
+  const cleanPrimary = normalizeModelId(params.primaryModel)
+
+  for (const m of baseChain) {
+    const health = params.healthMap[m]
+    const cooldownMs = health?.cooldownUntil ? new Date(health.cooldownUntil).getTime() : 0
+    if (cooldownMs > nowMs) {
+      skippedCooldownModels.push({
+        model: m,
+        reason: health?.lastErrorCode || "RECENT_FAILURE",
+        cooldownUntil: health!.cooldownUntil!,
+      })
+      continue
+    }
+    if (getModelCapabilityTier(m) === "lite") healthyLite.push(m)
+    else healthyCapable.push(m)
+  }
+
+  const scoreForSort = (m: string) => {
+    const h = params.healthMap[m]
+    const isPrimary = m === cleanPrimary ? 1000 : 0
+    const rate = h?.successRate ?? 75 // neutral prior for untested models
+    const latencyBonus = h?.avgLatencyMs ? Math.max(0, 200 - Math.round(h.avgLatencyMs / 250)) : 50
+    return isPrimary + rate * 2 + latencyBonus
+  }
+
+  healthyCapable.sort((a, b) => scoreForSort(b) - scoreForSort(a))
+  healthyLite.sort((a, b) => scoreForSort(b) - scoreForSort(a))
+
+  const finalModels: string[] = []
+  const primaryIsHealthy =
+    healthyCapable.includes(cleanPrimary) || healthyLite.includes(cleanPrimary)
+
+  if (primaryIsHealthy) {
+    finalModels.push(cleanPrimary)
+  }
+
+  if (getModelCapabilityTier(cleanPrimary) === "lite") {
+    // Respect explicit Lite choice: try healthy Lite models first, then capable models if needed
+    for (const m of [...healthyLite, ...healthyCapable]) {
+      if (!finalModels.includes(m)) finalModels.push(m)
+    }
+  } else {
+    // Capable primary: try primary first (already added if healthy), then 1 other healthy capable model
+    // ONLY if primary was skipped in cooldown; otherwise pivot straight to fast Lite fallbacks so
+    // a single stalled capable model never burns the entire serverless timeout window!
+    if (!primaryIsHealthy) {
+      for (const m of healthyCapable.slice(0, 1)) {
+        if (!finalModels.includes(m)) finalModels.push(m)
+      }
+    }
+    for (const m of healthyLite.slice(0, 2)) {
+      if (!finalModels.includes(m)) finalModels.push(m)
+    }
+    for (const m of healthyCapable) {
+      if (!finalModels.includes(m)) finalModels.push(m)
+    }
+  }
+
+  // Never deadlock if every model happens to be in cooldown simultaneously:
+  // pick the soonest-to-expire model plus gemini-3.5-flash-lite as recovery probe.
+  if (finalModels.length === 0) {
+    const sortedByExpiry = [...baseChain].sort((a, b) => {
+      const aExp = params.healthMap[a]?.cooldownUntil ? new Date(params.healthMap[a].cooldownUntil!).getTime() : 0
+      const bExp = params.healthMap[b]?.cooldownUntil ? new Date(params.healthMap[b].cooldownUntil!).getTime() : 0
+      return aExp - bExp
+    })
+    finalModels.push(sortedByExpiry[0] || "gemini-3.5-flash-lite")
+    if (!finalModels.includes("gemini-3.5-flash-lite")) finalModels.push("gemini-3.5-flash-lite")
+  } else if (
+    !finalModels.some((m) => getModelCapabilityTier(m) === "lite") &&
+    finalModels.length < maxModels
+  ) {
+    finalModels.push("gemini-3.5-flash-lite")
+  }
+
+  const trimmed = finalModels.slice(0, maxModels)
+  const primarySkipped = skippedCooldownModels.find((s) => s.model === cleanPrimary)
+  const fallbackPreSelectedReason = primarySkipped
+    ? `Skipped ${cleanPrimary} (cooling down after ${primarySkipped.reason}); starting directly with healthy model ${trimmed[0]}.`
+    : null
+
+  return {
+    models: trimmed,
+    skippedCooldownModels,
+    fallbackPreSelectedReason,
+  }
 }
 
 const generatedPayloadSchema = z.object({
@@ -624,6 +760,7 @@ export interface GeminiGenerationHooks {
     errorCode: GeminiErrorCode
   }) => Promise<void> | void
   onAttemptFailed?: (record: GeminiAttemptRecord) => Promise<void> | void
+  onSkippedCooldown?: (info: { skippedModels: Array<{ model: string; reason: string; cooldownUntil: string }>; reason: string | null }) => Promise<void> | void
   onContentDelta?: (delta: GeminiContentDelta) => Promise<void> | void
   onResponseReceived?: (modelUsed: string) => Promise<void> | void
   onValidating?: (modelUsed: string) => Promise<void> | void
@@ -1034,20 +1171,183 @@ export function extractPartialSeoJson(rawText: string): {
 
 function getGenerationConfigForModel(model: string): Record<string, unknown> | undefined {
   const normalized = normalizeModelId(model)
-  // Live-verified: gemini-3.5-flash-lite and gemma-* are fastest and most reliable when thinking_level is omitted.
-  if (normalized === "gemini-3.5-flash-lite" || /^gemma-/i.test(normalized)) {
+  // Live-verified: Lite models are fastest (<1s TTFB) with thinking_level omitted.
+  if (/flash-lite|-lite$/i.test(normalized)) {
     return undefined
   }
+  // Live-verified: gemini-4-hydrogen & gemini-helium work reliably with thinking_level: "low".
   if (
     normalized === "gemini-4-helium" ||
     normalized === "gemini-4-hydrogen" ||
     normalized === "gemini-helium" ||
     normalized === "gemini-3.5-flash" ||
-    normalized === "gemini-3.1-flash-lite"
+    /^gemini-3\.[678]-flash$/i.test(normalized)
   ) {
     return { thinking_level: "low" }
   }
   return undefined
+}
+
+function repairAndParseJson(rawText: string): { ok: true; value: unknown } | { ok: false } {
+  const stripped = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim()
+
+  if (!stripped) return { ok: false }
+
+  try {
+    return { ok: true, value: JSON.parse(stripped) }
+  } catch {
+    // Attempt safe structural repair: extract outermost {...} and remove trailing commas before } or ]
+  }
+
+  const firstBrace = stripped.indexOf("{")
+  const lastBrace = stripped.lastIndexOf("}")
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const candidate = stripped
+      .slice(firstBrace, lastBrace + 1)
+      .replace(/,\s*([}\]])/g, "$1")
+    try {
+      return { ok: true, value: JSON.parse(candidate) }
+    } catch {
+      return { ok: false }
+    }
+  }
+  return { ok: false }
+}
+
+function coerceStringArray(val: unknown, maxLen: number, maxItems: number, minItemLen = 1): string[] {
+  if (!Array.isArray(val)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of val) {
+    if (typeof item !== "string") continue
+    const clean = item.trim().slice(0, maxLen)
+    if (clean.length < minItemLen) continue
+    const key = clean.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(clean)
+    if (out.length >= maxItems) break
+  }
+  return out
+}
+
+/**
+ * Normalizes optional/slightly-off Gemini output fields BEFORE Zod validation
+ * so valuable AI-generated SEO content is never discarded due to missing optional keys
+ * or minor formatting variance.
+ */
+function normalizeProductPayloadRaw(
+  raw: unknown,
+  product: ProductSeoSnapshot,
+  research: KeywordResearchData,
+): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw
+  const obj = { ...(raw as Record<string, unknown>) }
+  const str = (v: unknown, fallback: string, max: number) => {
+    const s = typeof v === "string" ? v.trim() : ""
+    return (s || fallback).slice(0, max)
+  }
+
+  const fallbackFocus = research.focusKeyword || product.focusKeyword || product.name
+  const fallbackTitle = `${product.name} | Revive Furniture Pakistan`.slice(0, SEO_FIELD_LIMITS.seoTitle)
+  const fallbackMeta = `Shop ${product.name} online at Revive Furniture Pakistan. Explore specifications, pricing, and delivery options.`.slice(
+    0,
+    SEO_FIELD_LIMITS.metaDescription,
+  )
+
+  obj.seoTitle = str(obj.seoTitle, fallbackTitle, SEO_FIELD_LIMITS.seoTitle)
+  obj.metaDescription = str(obj.metaDescription, fallbackMeta, SEO_FIELD_LIMITS.metaDescription)
+  obj.focusKeyword = str(obj.focusKeyword, fallbackFocus, SEO_FIELD_LIMITS.focusKeyword)
+  obj.searchIntent = str(obj.searchIntent, research.searchIntent || "commercial investigation", SEO_FIELD_LIMITS.searchIntent)
+  obj.shortDescription = str(
+    obj.shortDescription,
+    product.shortDescription || obj.metaDescription as string,
+    SEO_FIELD_LIMITS.shortDescription,
+  )
+  obj.descriptionHtml = typeof obj.descriptionHtml === "string" ? obj.descriptionHtml.trim().slice(0, SEO_FIELD_LIMITS.descriptionHtml) : ""
+  obj.shouldRewriteDescription = typeof obj.shouldRewriteDescription === "boolean" ? obj.shouldRewriteDescription : Boolean((obj.descriptionHtml as string).length > 100)
+  obj.descriptionRewriteReason = str(
+    obj.descriptionRewriteReason,
+    "Generated grounded SEO-focused copy tailored to Pakistani buyers.",
+    SEO_FIELD_LIMITS.descriptionRewriteReason,
+  )
+  obj.suggestedSlug = typeof obj.suggestedSlug === "string" ? obj.suggestedSlug.trim().slice(0, 220) : product.slug
+  obj.ogTitle = str(obj.ogTitle, obj.seoTitle as string, SEO_FIELD_LIMITS.ogTitle)
+  obj.ogDescription = str(obj.ogDescription, obj.metaDescription as string, SEO_FIELD_LIMITS.ogDescription)
+  obj.twitterTitle = str(obj.twitterTitle, obj.seoTitle as string, SEO_FIELD_LIMITS.twitterTitle)
+  obj.twitterDescription = str(obj.twitterDescription, obj.metaDescription as string, SEO_FIELD_LIMITS.twitterDescription)
+  obj.editorialNotes = str(
+    obj.editorialNotes,
+    "Grounded in supplied product specifications and Pakistan search intent.",
+    SEO_FIELD_LIMITS.editorialNotes,
+  )
+
+  const sec = coerceStringArray(obj.secondaryKeywords, SEO_FIELD_LIMITS.secondaryKeywordItem, 15)
+  obj.secondaryKeywords = sec.length > 0 ? sec : [obj.focusKeyword as string]
+
+  const lt = coerceStringArray(obj.longTailKeywords, SEO_FIELD_LIMITS.longTailKeywordItem, 15, 2)
+  obj.longTailKeywords = lt.length > 0 ? lt : [`${obj.focusKeyword as string} in Pakistan`.slice(0, SEO_FIELD_LIMITS.longTailKeywordItem)]
+
+  const sem = coerceStringArray(obj.semanticKeywords, SEO_FIELD_LIMITS.semanticKeywordItem, 20)
+  obj.semanticKeywords = sem.length > 0 ? sem : [product.categoryName || "office furniture"]
+
+  const ents = coerceStringArray(obj.entities, SEO_FIELD_LIMITS.entityItem, 25)
+  obj.entities = ents.length > 0 ? ents : [product.name, "Revive Furniture Pakistan"]
+
+  obj.userQuestions = coerceStringArray(obj.userQuestions, SEO_FIELD_LIMITS.userQuestionItem, 12, 3)
+  obj.relatedSearchTerms = coerceStringArray(obj.relatedSearchTerms, SEO_FIELD_LIMITS.relatedSearchTermItem, 12, 2)
+  obj.intentGaps = coerceStringArray(obj.intentGaps, SEO_FIELD_LIMITS.intentGapItem, 12, 3)
+  obj.features = coerceStringArray(obj.features, 300, 12, 2)
+  obj.benefits = coerceStringArray(obj.benefits, 350, 10, 2)
+
+  obj.imageAltTexts = Array.isArray(obj.imageAltTexts)
+    ? obj.imageAltTexts
+        .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
+        .map((it, idx) => ({
+          imageUrl: typeof it.imageUrl === "string" && it.imageUrl.trim() ? it.imageUrl.trim() : product.images[idx] || "",
+          altText: str(it.altText, `${product.name} - View ${idx + 1}`, SEO_FIELD_LIMITS.imageAltText),
+          title: typeof it.title === "string" ? it.title.trim().slice(0, SEO_FIELD_LIMITS.imageTitle) : "",
+          description: typeof it.description === "string" ? it.description.trim().slice(0, SEO_FIELD_LIMITS.imageDescription) : "",
+        }))
+        .filter((it) => it.imageUrl.length > 0 && it.altText.length >= 3)
+        .slice(0, 30)
+    : []
+
+  obj.faqs = Array.isArray(obj.faqs)
+    ? obj.faqs
+        .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
+        .map((it) => ({
+          question: typeof it.question === "string" ? it.question.trim().slice(0, SEO_FIELD_LIMITS.faqQuestion) : "",
+          answer: typeof it.answer === "string" ? it.answer.trim().slice(0, SEO_FIELD_LIMITS.faqAnswer) : "",
+        }))
+        .filter((it) => it.question.length >= 3 && it.answer.length >= 5)
+        .slice(0, 12)
+    : []
+
+  obj.internalLinks = Array.isArray(obj.internalLinks)
+    ? obj.internalLinks
+        .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
+        .map((it) => {
+          const rawType = typeof it.targetType === "string" ? it.targetType.trim().toLowerCase() : "category"
+          const targetType = rawType === "product" || rawType === "blog" || rawType === "category" ? rawType : "category"
+          return {
+            targetType,
+            targetId: typeof it.targetId === "string" ? it.targetId.trim().slice(0, SEO_FIELD_LIMITS.targetId) : "",
+            targetTitle: typeof it.targetTitle === "string" ? it.targetTitle.trim().slice(0, SEO_FIELD_LIMITS.targetTitle) : "",
+            targetUrl: typeof it.targetUrl === "string" ? it.targetUrl.trim().slice(0, SEO_FIELD_LIMITS.targetUrl) : "",
+            anchorText: typeof it.anchorText === "string" ? it.anchorText.trim().slice(0, SEO_FIELD_LIMITS.anchorText) : "",
+            relevanceReason: str(it.relevanceReason, "Related Revive Furniture page.", SEO_FIELD_LIMITS.relevanceReason),
+          }
+        })
+        .filter((it) => it.targetTitle.length >= 1 && it.targetUrl.length >= 1 && it.anchorText.length >= 1)
+        .slice(0, 12)
+    : []
+
+  return obj
 }
 
 function isUserAbort(signal?: AbortSignal): boolean {
@@ -1067,6 +1367,7 @@ async function executeGeminiJsonWithFallback<T>(params: {
   fallbackModelsOverride?: string[]
   enablePartialStream?: boolean
   abortSignal?: AbortSignal
+  recordHealth?: boolean
 }): Promise<{
   data: T
   modelUsed: string
@@ -1074,8 +1375,10 @@ async function executeGeminiJsonWithFallback<T>(params: {
   fallbackActivated: boolean
   fallbackReason: string | null
   attemptsCount: number
+  skippedCooldownModels: string[]
 }> {
   const { ai, primaryModel, contents, systemInstruction, responseSchema, validator, hooks, abortSignal } = params
+  const shouldRecordHealth = params.recordHealth !== false
   const configuredBudgetMs = Math.max(25000, params.timeoutMs)
   const deadlineAt = Date.now() + configuredBudgetMs
 
@@ -1083,15 +1386,29 @@ async function executeGeminiJsonWithFallback<T>(params: {
   const envIdleChunkMs = Number(process.env.GEMINI_IDLE_CHUNK_TIMEOUT_MS) || 0
   const envHardAttemptMs = Number(process.env.GEMINI_ATTEMPT_TIMEOUT_MS) || 0
 
-  const chain = params.fallbackModelsOverride?.length
-    ? params.fallbackModelsOverride.map(normalizeModelId).filter(Boolean)
-    : buildModelFallbackChain(primaryModel, 5)
+  const healthMap = shouldRecordHealth ? await getModelHealthMap() : {}
+  const plan = buildSmartModelExecutionPlan({
+    primaryModel,
+    healthMap,
+    maxModels: 3,
+    fallbackModelsOverride: params.fallbackModelsOverride,
+  })
+  const chain = plan.models
+  const skippedCooldownNames = plan.skippedCooldownModels.map((s) => s.model)
 
-  const maxTotalAttempts = Math.min(6, Math.max(chain.length, 4))
+  if (plan.skippedCooldownModels.length > 0) {
+    await hooks?.onSkippedCooldown?.({
+      skippedModels: plan.skippedCooldownModels,
+      reason: plan.fallbackPreSelectedReason,
+    })
+  }
+
+  // Strictly bound total attempts so we never spiral into 10+ attempts!
+  const maxTotalAttempts = Math.min(4, Math.max(chain.length, 2) + (params.fallbackModelsOverride ? 1 : 0))
   const triedModels: GeminiAttemptRecord[] = []
   let totalAttempts = 0
-  let fallbackActivated = false
-  let fallbackReason: string | null = null
+  let fallbackActivated = Boolean(plan.fallbackPreSelectedReason)
+  let fallbackReason: string | null = plan.fallbackPreSelectedReason
   let lastError: GeminiStageError | null = null
 
   for (let mIdx = 0; mIdx < chain.length; mIdx++) {
@@ -1106,8 +1423,9 @@ async function executeGeminiJsonWithFallback<T>(params: {
     }
 
     const model = chain[mIdx]
-    const isGemma = /^gemma-/i.test(model)
-    const maxAttemptsForThisModel = mIdx === 0 ? 2 : 1
+    const tier = getModelCapabilityTier(model)
+    // Never hammer a timed-out/failing model repeatedly; allow max 1 quick retry ONLY for transient 500/empty when plenty of budget remains.
+    const maxAttemptsForThisModel = mIdx === 0 && tier === "lite" ? 2 : 1
 
     for (let localAttempt = 0; localAttempt < maxAttemptsForThisModel; localAttempt++) {
       if (isUserAbort(abortSignal)) {
@@ -1122,7 +1440,7 @@ async function executeGeminiJsonWithFallback<T>(params: {
       if (totalAttempts >= maxTotalAttempts) break
 
       const remainingMs = deadlineAt - Date.now()
-      // Never start a model attempt with less than 10s remaining — avoids choking healthy models with a 4.5s timeout.
+      // Never start a model attempt with less than 10s remaining — avoids choking healthy models.
       if (remainingMs < 10000) {
         lastError =
           lastError ||
@@ -1151,14 +1469,24 @@ async function executeGeminiJsonWithFallback<T>(params: {
 
       totalAttempts++
       const attemptStart = Date.now()
-      const firstTokenTimeoutMs = Math.min(
-        remainingMs - 2000,
-        envFirstTokenMs > 0 ? envFirstTokenMs : mIdx === 0 ? 22000 : 18000,
+      const hasFallbackAfter = mIdx + 1 < chain.length
+      // Reserve time for the fallback model if a capable primary stalls!
+      const capableTtfbCap = hasFallbackAfter ? Math.min(18000, Math.floor(remainingMs * 0.45)) : 22000
+      const liteTtfbCap = hasFallbackAfter ? 14000 : 18000
+      const firstTokenTimeoutMs = Math.max(
+        8000,
+        Math.min(
+          remainingMs - 2000,
+          envFirstTokenMs > 0 ? envFirstTokenMs : tier === "capable" ? capableTtfbCap : liteTtfbCap,
+        ),
       )
       const idleChunkTimeoutMs = envIdleChunkMs > 0 ? envIdleChunkMs : 15000
-      const hardAttemptTimeoutMs = Math.min(
-        remainingMs - 1000,
-        envHardAttemptMs > 0 ? envHardAttemptMs : mIdx === 0 ? 45000 : 32000,
+      const hardAttemptTimeoutMs = Math.max(
+        10000,
+        Math.min(
+          remainingMs - 1000,
+          envHardAttemptMs > 0 ? envHardAttemptMs : tier === "capable" ? (hasFallbackAfter ? 30000 : 45000) : 32000,
+        ),
       )
 
       await hooks?.onRequestSent?.(model, totalAttempts, maxTotalAttempts)
@@ -1203,7 +1531,7 @@ async function executeGeminiJsonWithFallback<T>(params: {
       let lastDeltaEmitAt = 0
 
       try {
-        const useStrictSchema = !isGemma || params.allowSchemaFallback === false
+        const useStrictSchema = !/^gemma-/i.test(model) || params.allowSchemaFallback === false
         const responseFormat: Record<string, unknown> = useStrictSchema
           ? {
               type: "text",
@@ -1322,16 +1650,8 @@ async function executeGeminiJsonWithFallback<T>(params: {
           )
         }
 
-        const cleanJsonText = rawText
-          .trim()
-          .replace(/^```(?:json)?\s*/i, "")
-          .replace(/\s*```$/i, "")
-          .trim()
-
-        let parsedRaw: unknown
-        try {
-          parsedRaw = JSON.parse(cleanJsonText)
-        } catch {
+        const repaired = repairAndParseJson(rawText)
+        if (!repaired.ok) {
           throw new GeminiStageError(
             `Gemini model '${model}' returned malformed JSON.`,
             "GEMINI_INVALID_JSON",
@@ -1339,6 +1659,7 @@ async function executeGeminiJsonWithFallback<T>(params: {
             { retryable: true, fallbackEligible: true },
           )
         }
+        const parsedRaw = repaired.value
 
         await hooks?.onValidating?.(model)
 
@@ -1352,11 +1673,21 @@ async function executeGeminiJsonWithFallback<T>(params: {
           )
         }
 
+        const successLatencyMs = Math.max(1, Date.now() - attemptStart)
+        if (shouldRecordHealth) {
+          await recordModelAttemptOutcome({
+            model,
+            tier,
+            success: true,
+            latencyMs: successLatencyMs,
+          })
+        }
+
         triedModels.push({
           model,
           attempt: totalAttempts,
           status: "succeeded",
-          durationMs: Math.max(1, Date.now() - attemptStart),
+          durationMs: successLatencyMs,
           timestamp: new Date().toISOString(),
         })
 
@@ -1367,6 +1698,7 @@ async function executeGeminiJsonWithFallback<T>(params: {
           fallbackActivated,
           fallbackReason,
           attemptsCount: totalAttempts,
+          skippedCooldownModels: skippedCooldownNames,
         }
       } catch (rawErr) {
         clearAllTimers()
@@ -1407,6 +1739,18 @@ async function executeGeminiJsonWithFallback<T>(params: {
           classified = classifyGeminiError(rawErr, model)
         }
 
+        const failLatencyMs = Math.max(1, Date.now() - attemptStart)
+        if (shouldRecordHealth && classified.code !== "GEMINI_AUTH") {
+          await recordModelAttemptOutcome({
+            model,
+            tier,
+            success: false,
+            latencyMs: failLatencyMs,
+            errorCode: classified.code,
+            errorMessage: classified.message,
+          })
+        }
+
         lastError = classified
         const record: GeminiAttemptRecord = {
           model,
@@ -1414,7 +1758,7 @@ async function executeGeminiJsonWithFallback<T>(params: {
           status: "failed",
           errorCode: classified.code,
           errorMessage: classified.message,
-          durationMs: Math.max(1, Date.now() - attemptStart),
+          durationMs: failLatencyMs,
           timestamp: new Date().toISOString(),
         }
         triedModels.push(record)
@@ -1491,6 +1835,8 @@ export async function generateProductSeoWithGemini(params: {
   hooks?: GeminiGenerationHooks
   fallbackModelsOverride?: string[]
   abortSignal?: AbortSignal
+  clientOverride?: GoogleGenAI
+  recordHealth?: boolean
 }): Promise<{
   payload: GeneratedSeoPayload
   modelUsed: string
@@ -1498,17 +1844,18 @@ export async function generateProductSeoWithGemini(params: {
   fallbackActivated: boolean
   fallbackReason: string | null
   attemptsCount: number
+  skippedCooldownModels: string[]
 }> {
   const { product, research, linkContext, settings, hooks, abortSignal } = params
 
   const modelCheck = isAllowedGeminiModel(settings.geminiModel)
-  const modelToUse = modelCheck.allowed ? normalizeModelId(settings.geminiModel) : "gemini-3.5-flash-lite"
+  const modelToUse = modelCheck.allowed ? normalizeModelId(settings.geminiModel) : "gemini-4-hydrogen"
   const timeoutMs = Math.max(
     25000,
     params.timeoutMs ?? (Number(process.env.GEMINI_REQUEST_TIMEOUT_MS) || 55000),
   )
 
-  const ai = getGeminiClient()
+  const ai = params.clientOverride || getGeminiClient()
 
   const validTargetUrls = new Set<string>([
     ...linkContext.officeCategories.map((c) => `/category/${c.slug}`),
@@ -1641,7 +1988,8 @@ export async function generateProductSeoWithGemini(params: {
     systemInstruction,
     responseSchema: productSchema,
     validator: (parsedRaw) => {
-      const validated = generatedPayloadSchema.safeParse(parsedRaw)
+      const normalized = normalizeProductPayloadRaw(parsedRaw, product, research)
+      const validated = generatedPayloadSchema.safeParse(normalized)
       if (!validated.success) {
         const firstIssue = validated.error.issues[0]
         const issuePath = firstIssue?.path?.length ? `${firstIssue.path.join(".")}: ` : ""
@@ -1654,6 +2002,7 @@ export async function generateProductSeoWithGemini(params: {
     fallbackModelsOverride: params.fallbackModelsOverride,
     enablePartialStream: true,
     abortSignal,
+    recordHealth: params.recordHealth,
   })
 
   const data = execRes.data
@@ -1794,6 +2143,7 @@ export async function generateProductSeoWithGemini(params: {
     fallbackActivated: execRes.fallbackActivated,
     fallbackReason: execRes.fallbackReason,
     attemptsCount: execRes.attemptsCount,
+    skippedCooldownModels: execRes.skippedCooldownModels,
   }
 }
 

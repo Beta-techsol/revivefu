@@ -9,6 +9,7 @@ import {
   getPakistanDateString,
   getSeoSettings,
   hasDatabaseUrl,
+  listModelHealthRecords,
   safeJsonParse,
 } from "./db"
 import { GeminiStageError, generateProductSeoWithGemini } from "./gemini"
@@ -34,6 +35,8 @@ import type {
   RunStageCheckpoint,
   RunTelemetry,
   SeoErrorDetails,
+  SeoExecutionPhase,
+  SeoPreviewStatus,
   SeoQualityScore,
   SeoSettings,
   SeoStageKey,
@@ -174,18 +177,159 @@ function setStageState(
   Object.assign(stage, patch)
 }
 
-async function persistRunProgress(state: RunProgressState, checkpoint?: RunStageCheckpoint): Promise<void> {
+function getCompletedStageKeys(state: RunProgressState | null | undefined): SeoStageKey[] {
+  if (!state || !Array.isArray(state.stages)) return []
+  return state.stages
+    .filter((s) => s.status === "completed" || s.status === "skipped")
+    .map((s) => s.key)
+}
+
+function deriveRecoveryMetadata(opts: {
+  status: DailyRunRecord["status"]
+  progressState: RunProgressState | null
+  checkpoint: RunStageCheckpoint | null
+  generatedPayload: GeneratedSeoPayload | null
+  previewStatus?: SeoPreviewStatus | null
+  generatedAt?: string | null
+  attemptsCount?: number
+  lastCheckpointAt?: string | null
+}): {
+  completedStages: SeoStageKey[]
+  previewStatus: SeoPreviewStatus
+  generatedContentPreserved: boolean
+  nextActionMode: NonNullable<RunProgressState["nextActionMode"]>
+  nextActionLabel: string
+} {
+  const hasSavedContent = Boolean(opts.generatedPayload || opts.checkpoint?.geminiStage?.payload)
+  const hasResearch = Boolean(opts.checkpoint?.researchStage?.research)
+  const completedStages = getCompletedStageKeys(opts.progressState)
+  const previewStatus: SeoPreviewStatus =
+    opts.previewStatus === "ready" || (opts.status === "awaiting_approval" && hasSavedContent) || opts.status === "approved"
+      ? "ready"
+      : opts.previewStatus === "failed"
+        ? "failed"
+        : "pending"
+
+  let nextActionMode: NonNullable<RunProgressState["nextActionMode"]> = "start"
+  let nextActionLabel = "Start Today's SEO"
+
+  if (opts.status === "approved") {
+    nextActionMode = "completed"
+    nextActionLabel = "View Today's Result"
+  } else if (opts.status === "awaiting_approval" && hasSavedContent) {
+    nextActionMode = "review"
+    nextActionLabel = "Review & Save SEO"
+  } else if (hasSavedContent && previewStatus !== "ready") {
+    nextActionMode = "retry_preview"
+    nextActionLabel = "Retry Preview Preparation (0 AI Calls)"
+  } else if (opts.status === "failed" && hasResearch) {
+    nextActionMode = "resume_generate"
+    nextActionLabel = "Resume AI Generation (Skip Research)"
+  } else if (opts.status === "failed") {
+    nextActionMode = "resume_prepare"
+    nextActionLabel = "Resume From Checkpoint"
+  }
+
+  return {
+    completedStages,
+    previewStatus,
+    generatedContentPreserved: hasSavedContent,
+    nextActionMode,
+    nextActionLabel,
+  }
+}
+
+function syncProgressRecoveryFields(
+  state: RunProgressState,
+  opts: {
+    status?: DailyRunRecord["status"]
+    checkpoint?: RunStageCheckpoint | null
+    generatedPayload?: GeneratedSeoPayload | null
+    previewStatus?: SeoPreviewStatus
+    generatedAt?: string | null
+    attemptsCount?: number
+  },
+) {
+  const recovery = deriveRecoveryMetadata({
+    status: opts.status || state.overallStatus,
+    progressState: state,
+    checkpoint: opts.checkpoint || null,
+    generatedPayload: opts.generatedPayload || opts.checkpoint?.geminiStage?.payload || null,
+    previewStatus: opts.previewStatus ?? state.previewStatus ?? "pending",
+    generatedAt: opts.generatedAt ?? state.generatedAt ?? null,
+    attemptsCount: opts.attemptsCount ?? state.attemptsCount ?? 0,
+  })
+  state.completedStages = recovery.completedStages
+  state.previewStatus = recovery.previewStatus
+  state.generatedContentPreserved = recovery.generatedContentPreserved
+  state.nextActionMode = recovery.nextActionMode
+  state.nextActionLabel = recovery.nextActionLabel
+  if (opts.generatedAt) state.generatedAt = opts.generatedAt
+  if (typeof opts.attemptsCount === "number") state.attemptsCount = opts.attemptsCount
+  state.lastCheckpointAt = new Date().toISOString()
+}
+
+async function runDbWriteWithRetry<T>(fn: () => Promise<T>, label: string, maxRetries = 3): Promise<T> {
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn()
+    } catch (err) {
+      lastErr = err
+      const msg = err instanceof Error ? err.message : String(err)
+      const transient = /timeout|connection|ECONNRESET|ETIMEDOUT|57P01|08006|08001|fetch failed|temporarily/i.test(msg)
+      if (!transient || attempt === maxRetries) break
+      const delayMs = 250 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150)
+      await new Promise((r) => setTimeout(r, delayMs))
+    }
+  }
+  const reason = redactErrorMessage(lastErr)
+  throw new Error(`${label} failed after retries: ${reason}`)
+}
+
+async function persistRunProgress(
+  state: RunProgressState,
+  checkpoint?: RunStageCheckpoint,
+  opts?: { strict?: boolean; previewStatus?: SeoPreviewStatus; generatedPayload?: GeneratedSeoPayload | null; modelUsed?: string; generatedAt?: string | null; attemptsCount?: number },
+): Promise<void> {
   state.updatedAt = new Date().toISOString()
+  syncProgressRecoveryFields(state, {
+    checkpoint,
+    generatedPayload: opts?.generatedPayload ?? null,
+    previewStatus: opts?.previewStatus,
+    generatedAt: opts?.generatedAt,
+    attemptsCount: opts?.attemptsCount,
+  })
   if (!state.runId) return
 
-  if (hasDatabaseUrl) {
-    try {
-      if (checkpoint) {
+  const doPersist = async () => {
+    if (hasDatabaseUrl) {
+      if (opts?.generatedPayload) {
+        await sql`
+          UPDATE seo_daily_runs
+          SET current_stage = ${state.currentStage},
+              progress_state = ${JSON.stringify(state)}::jsonb,
+              stage_checkpoint = ${JSON.stringify(checkpoint || {})}::jsonb,
+              generated_payload = ${JSON.stringify(opts.generatedPayload)}::jsonb,
+              ai_model = COALESCE(${opts.modelUsed || null}, ai_model),
+              preview_status = ${state.previewStatus || "pending"},
+              completed_stages = ${JSON.stringify(state.completedStages || [])}::jsonb,
+              generated_at = COALESCE(${opts.generatedAt || null}::timestamp, generated_at),
+              attempts_count = GREATEST(attempts_count, ${opts.attemptsCount ?? state.attemptsCount ?? 0}),
+              last_checkpoint_at = NOW(),
+              updated_at = NOW()
+          WHERE id = ${state.runId}
+        `
+      } else if (checkpoint) {
         await sql`
           UPDATE seo_daily_runs
           SET current_stage = ${state.currentStage},
               progress_state = ${JSON.stringify(state)}::jsonb,
               stage_checkpoint = ${JSON.stringify(checkpoint)}::jsonb,
+              preview_status = ${state.previewStatus || "pending"},
+              completed_stages = ${JSON.stringify(state.completedStages || [])}::jsonb,
+              attempts_count = GREATEST(attempts_count, ${opts?.attemptsCount ?? state.attemptsCount ?? 0}),
+              last_checkpoint_at = NOW(),
               updated_at = NOW()
           WHERE id = ${state.runId}
         `
@@ -194,23 +338,45 @@ async function persistRunProgress(state: RunProgressState, checkpoint?: RunStage
           UPDATE seo_daily_runs
           SET current_stage = ${state.currentStage},
               progress_state = ${JSON.stringify(state)}::jsonb,
+              preview_status = ${state.previewStatus || "pending"},
+              completed_stages = ${JSON.stringify(state.completedStages || [])}::jsonb,
               updated_at = NOW()
           WHERE id = ${state.runId}
         `
       }
-    } catch {
-      // Progress persistence must never crash the main pipeline
-    }
-  } else {
-    const store = getInMemorySeoStore()
-    const idx = store.dailyRuns.findIndex((r) => r.id === state.runId)
-    if (idx !== -1) {
-      store.dailyRuns[idx] = {
-        ...store.dailyRuns[idx],
-        currentStage: state.currentStage,
-        progressState: JSON.parse(JSON.stringify(state)),
-        ...(checkpoint ? { stageCheckpoint: JSON.parse(JSON.stringify(checkpoint)) } : {}),
+    } else {
+      const store = getInMemorySeoStore()
+      const idx = store.dailyRuns.findIndex((r) => r.id === state.runId)
+      if (idx !== -1) {
+        const nowIso = new Date().toISOString()
+        store.dailyRuns[idx] = {
+          ...store.dailyRuns[idx],
+          currentStage: state.currentStage,
+          progressState: JSON.parse(JSON.stringify(state)),
+          completedStages: state.completedStages,
+          previewStatus: state.previewStatus,
+          generatedContentPreserved: state.generatedContentPreserved,
+          lastCheckpointAt: nowIso,
+          updatedAt: nowIso,
+          ...(checkpoint ? { stageCheckpoint: JSON.parse(JSON.stringify(checkpoint)) } : {}),
+          ...(opts?.generatedPayload ? { generatedPayload: JSON.parse(JSON.stringify(opts.generatedPayload)) } : {}),
+          ...(opts?.modelUsed ? { aiModel: opts.modelUsed } : {}),
+          ...(opts?.generatedAt ? { generatedAt: opts.generatedAt } : {}),
+          ...(typeof opts?.attemptsCount === "number"
+            ? { attemptsCount: Math.max(store.dailyRuns[idx].attemptsCount || 0, opts.attemptsCount) }
+            : {}),
+        }
       }
+    }
+  }
+
+  if (opts?.strict) {
+    await runDbWriteWithRetry(doPersist, "Checkpoint persistence", 3)
+  } else {
+    try {
+      await doPersist()
+    } catch {
+      // Non-critical streaming delta persistence must not abort the active stream
     }
   }
 }
@@ -221,10 +387,44 @@ function mapDbRunRow(row: any): DailyRunRecord {
   const validationReport = safeJsonParse<any>(row.validation_report, {})
   const rawProgress = safeJsonParse<RunProgressState | Record<string, never> | null>(row.progress_state, null)
   const stageCheckpoint = safeJsonParse<RunStageCheckpoint | null>(row.stage_checkpoint, null)
+  const rawCompleted = safeJsonParse<SeoStageKey[]>(row.completed_stages, [])
   const progressState =
     rawProgress && typeof rawProgress === "object" && "stages" in rawProgress && Array.isArray(rawProgress.stages)
       ? (rawProgress as RunProgressState)
       : null
+
+  const effectivePayload = generatedPayload || stageCheckpoint?.geminiStage?.payload || null
+  const generatedAt = row.generated_at
+    ? new Date(row.generated_at).toISOString()
+    : stageCheckpoint?.geminiStage?.generatedAt || progressState?.generatedAt || null
+  const attemptsCount = Number(row.attempts_count) || progressState?.attemptsCount || progressState?.telemetry?.geminiAttempt || 0
+  const lastCheckpointAt = row.last_checkpoint_at
+    ? new Date(row.last_checkpoint_at).toISOString()
+    : progressState?.lastCheckpointAt || null
+
+  const recovery = deriveRecoveryMetadata({
+    status: row.status,
+    progressState,
+    checkpoint: stageCheckpoint,
+    generatedPayload: effectivePayload,
+    previewStatus: (row.preview_status as SeoPreviewStatus | null) || progressState?.previewStatus || null,
+    generatedAt,
+    attemptsCount,
+    lastCheckpointAt,
+  })
+
+  if (progressState) {
+    progressState.completedStages =
+      recovery.completedStages.length > 0 ? recovery.completedStages : Array.isArray(rawCompleted) ? rawCompleted : []
+    progressState.previewStatus = recovery.previewStatus
+    progressState.generatedContentPreserved = recovery.generatedContentPreserved
+    progressState.generatedAt = generatedAt
+    progressState.attemptsCount = attemptsCount
+    progressState.lastCheckpointAt = lastCheckpointAt
+    progressState.nextActionMode = recovery.nextActionMode
+    progressState.nextActionLabel = recovery.nextActionLabel
+  }
+
   return {
     id: String(row.id),
     runDate:
@@ -236,25 +436,33 @@ function mapDbRunRow(row: any): DailyRunRecord {
     currentStage: (row.current_stage as SeoStageKey | null) || progressState?.currentStage || null,
     progressState,
     stageCheckpoint,
+    completedStages:
+      recovery.completedStages.length > 0 ? recovery.completedStages : Array.isArray(rawCompleted) ? rawCompleted : [],
+    previewStatus: recovery.previewStatus,
+    generatedAt,
+    attemptsCount,
+    lastCheckpointAt,
+    generatedContentPreserved: recovery.generatedContentPreserved,
     selectionReason: row.selection_reason || null,
     aiProvider: row.ai_provider || "google-gemini",
-    aiModel: row.ai_model || "gemini-3.5-flash-lite",
+    aiModel: row.ai_model || "gemini-4-hydrogen",
     gscUsed: Boolean(row.gsc_used),
     ga4Used: Boolean(row.ga4_used),
     beforeSnapshot,
-    generatedPayload,
+    generatedPayload: effectivePayload,
     scoreBefore: Number(row.score_before) || 0,
     scoreAfter: Number(row.score_after) || 0,
     scoreBeforeBreakdown: validationReport?.scoreBeforeBreakdown || null,
     scoreAfterBreakdown: validationReport?.scoreAfterBreakdown || null,
     technicalAudit: validationReport?.technicalAudit || null,
-    research: validationReport?.research || null,
+    research: validationReport?.research || stageCheckpoint?.researchStage?.research || null,
     errorMessage: row.error_message || null,
     initiatedBy: row.initiated_by || null,
     approvedBy: row.approved_by || null,
     startedAt: row.started_at ? new Date(row.started_at).toISOString() : new Date().toISOString(),
     completedAt: row.completed_at ? new Date(row.completed_at).toISOString() : null,
     approvedAt: row.approved_at ? new Date(row.approved_at).toISOString() : null,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
   }
 }
 
@@ -313,24 +521,43 @@ export async function getIntegrationsSummary(): Promise<IntegrationStatus[]> {
 
 export async function releaseStaleProcessingRuns(todayDate?: string): Promise<void> {
   const dateStr = todayDate || getPakistanDateString()
+  const STALE_MS = 2.5 * 60 * 1000
+
   if (hasDatabaseUrl) {
+    // Heartbeat-aware: check updated_at (not started_at!) so active streaming runs are never prematurely aborted.
     const staleRows = await sql`
-      SELECT id, progress_state, current_stage
+      SELECT id, progress_state, current_stage, generated_payload, stage_checkpoint, preview_status, completed_stages
       FROM seo_daily_runs
       WHERE run_date = ${dateStr}::date
         AND status = 'processing'
-        AND started_at < NOW() - INTERVAL '3 minutes'
+        AND COALESCE(updated_at, started_at) < NOW() - INTERVAL '150 seconds'
     `
     for (const row of staleRows || []) {
       const existingProgress = safeJsonParse<RunProgressState | null>(row.progress_state, null)
-      const staleStage = (row.current_stage as SeoStageKey) || existingProgress?.currentStage || "gemini_processing"
-      const timeoutMsg = "Previous optimization timed out before completion; safely released for retry."
+      const checkpoint = safeJsonParse<RunStageCheckpoint | null>(row.stage_checkpoint, null)
+      const savedPayload =
+        safeJsonParse<GeneratedSeoPayload | null>(row.generated_payload, null) ||
+        checkpoint?.geminiStage?.payload ||
+        null
+      const hasGeneratedContent = Boolean(savedPayload)
+      const hasResearch = Boolean(checkpoint?.researchStage?.research)
+      const staleStage: SeoStageKey = hasGeneratedContent
+        ? "preparing_preview"
+        : (row.current_stage as SeoStageKey) || existingProgress?.currentStage || "gemini_processing"
+
+      const errorCode = hasGeneratedContent ? "PREVIEW_RETRY_READY" : "RUN_TIMEOUT"
+      const timeoutMsg = hasGeneratedContent
+        ? "AI SEO content is safely preserved, but preview preparation stopped before finishing. Click Retry Preview Preparation to rebuild the preview with 0 AI calls."
+        : hasResearch
+          ? "Previous AI generation timed out before finishing, but your research checkpoint is preserved. Click Resume to skip research and continue."
+          : "Previous optimization timed out before completion; safely released for retry. Today's slot was NOT consumed."
+
+      const now = new Date().toISOString()
       let updatedProgress = existingProgress
       if (updatedProgress && Array.isArray(updatedProgress.stages)) {
-        const now = new Date().toISOString()
         updatedProgress.overallStatus = "failed"
         updatedProgress.failedStage = staleStage
-        updatedProgress.errorCode = "RUN_TIMEOUT"
+        updatedProgress.errorCode = errorCode
         updatedProgress.errorMessage = timeoutMsg
         updatedProgress.safeToRetry = true
         updatedProgress.completedAt = now
@@ -339,17 +566,35 @@ export async function releaseStaleProcessingRuns(todayDate?: string): Promise<vo
           1,
           new Date(now).getTime() - new Date(updatedProgress.startedAt).getTime(),
         )
-        updatedProgress.telemetry.failedBeforeGemini = !updatedProgress.telemetry.geminiCalled
+        updatedProgress.telemetry.failedBeforeGemini = !updatedProgress.telemetry.geminiCalled && !hasGeneratedContent
+        if (hasGeneratedContent) {
+          setStageState(updatedProgress, "gemini_processing", {
+            status: "completed",
+            message: "Generated AI content safely preserved in database.",
+          })
+        }
         setStageState(updatedProgress, staleStage, {
           status: "failed",
           message: timeoutMsg,
         })
+        syncProgressRecoveryFields(updatedProgress, {
+          status: "failed",
+          checkpoint,
+          generatedPayload: savedPayload,
+          previewStatus: hasGeneratedContent ? "failed" : "pending",
+        })
       }
+
+      const nextPreviewStatus: SeoPreviewStatus = hasGeneratedContent ? "failed" : "pending"
       await sql`
         UPDATE seo_daily_runs
         SET status = 'failed',
+            current_stage = ${staleStage},
+            preview_status = ${nextPreviewStatus},
+            generated_payload = COALESCE(generated_payload, ${savedPayload ? JSON.stringify(savedPayload) : null}::jsonb),
             error_message = ${timeoutMsg},
             progress_state = ${JSON.stringify(updatedProgress || {})}::jsonb,
+            completed_stages = ${JSON.stringify(updatedProgress?.completedStages || [])}::jsonb,
             completed_at = NOW(),
             updated_at = NOW()
         WHERE id = ${row.id}
@@ -358,26 +603,56 @@ export async function releaseStaleProcessingRuns(todayDate?: string): Promise<vo
   } else {
     const store = getInMemorySeoStore()
     for (const r of store.dailyRuns) {
+      const heartbeatRef = r.updatedAt || r.progressState?.updatedAt || r.startedAt
       if (
         r.runDate === dateStr &&
         r.status === "processing" &&
-        Date.now() - new Date(r.startedAt).getTime() > 3 * 60 * 1000
+        Date.now() - new Date(heartbeatRef).getTime() > STALE_MS
       ) {
         const now = new Date().toISOString()
-        const timeoutMsg = "Previous optimization timed out before completion; safely released for retry."
+        const savedPayload = r.generatedPayload || r.stageCheckpoint?.geminiStage?.payload || null
+        const hasGeneratedContent = Boolean(savedPayload)
+        const hasResearch = Boolean(r.stageCheckpoint?.researchStage?.research)
+        const staleStage: SeoStageKey = hasGeneratedContent
+          ? "preparing_preview"
+          : r.progressState?.currentStage || "gemini_processing"
+        const errorCode = hasGeneratedContent ? "PREVIEW_RETRY_READY" : "RUN_TIMEOUT"
+        const timeoutMsg = hasGeneratedContent
+          ? "AI SEO content is safely preserved, but preview preparation stopped before finishing. Click Retry Preview Preparation to rebuild the preview with 0 AI calls."
+          : hasResearch
+            ? "Previous AI generation timed out before finishing, but your research checkpoint is preserved. Click Resume to skip research and continue."
+            : "Previous optimization timed out before completion; safely released for retry. Today's slot was NOT consumed."
+
         r.status = "failed"
+        r.currentStage = staleStage
+        r.previewStatus = hasGeneratedContent ? "failed" : "pending"
+        r.generatedPayload = savedPayload
+        r.generatedContentPreserved = hasGeneratedContent
         r.errorMessage = timeoutMsg
         r.completedAt = now
+        r.updatedAt = now
         if (r.progressState) {
-          const staleStage = r.progressState.currentStage || "gemini_processing"
           r.progressState.overallStatus = "failed"
           r.progressState.failedStage = staleStage
-          r.progressState.errorCode = "RUN_TIMEOUT"
+          r.progressState.errorCode = errorCode
           r.progressState.errorMessage = timeoutMsg
           r.progressState.safeToRetry = true
           r.progressState.completedAt = now
           r.progressState.updatedAt = now
+          if (hasGeneratedContent) {
+            setStageState(r.progressState, "gemini_processing", {
+              status: "completed",
+              message: "Generated AI content safely preserved in database.",
+            })
+          }
           setStageState(r.progressState, staleStage, { status: "failed", message: timeoutMsg })
+          syncProgressRecoveryFields(r.progressState, {
+            status: "failed",
+            checkpoint: r.stageCheckpoint,
+            generatedPayload: savedPayload,
+            previewStatus: r.previewStatus,
+          })
+          r.completedStages = r.progressState.completedStages
         }
       }
     }
@@ -605,6 +880,7 @@ export async function getSeoDashboardOverview() {
     recentHistory: history,
     integrations,
     settings,
+    modelHealth: await listModelHealthRecords(),
   }
 }
 
@@ -613,19 +889,356 @@ export interface SeoStreamCallbackEvent {
   payload: unknown
 }
 
+async function getRunRowById(runId: string): Promise<DailyRunRecord | null> {
+  if (!hasDatabaseUrl) {
+    return getInMemorySeoStore().dailyRuns.find((r) => r.id === runId) || null
+  }
+  const rows = await sql`SELECT * FROM seo_daily_runs WHERE id = ${runId} LIMIT 1`
+  return rows && rows.length > 0 ? mapDbRunRow(rows[0]) : null
+}
+
+function normalizePayloadForPreview(product: ProductSeoSnapshot, raw: GeneratedSeoPayload): GeneratedSeoPayload {
+  const safeArr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
+  const fallbackTitle = raw.seoTitle?.trim() || `${product.name} | Revive Furniture Pakistan`
+  const fallbackMeta = raw.metaDescription?.trim() || product.shortDescription || `Shop ${product.name} at Revive Furniture Pakistan.`
+  return {
+    ...raw,
+    seoTitle: fallbackTitle,
+    metaDescription: fallbackMeta,
+    focusKeyword: raw.focusKeyword?.trim() || product.focusKeyword || product.name,
+    secondaryKeywords: safeArr<string>(raw.secondaryKeywords),
+    longTailKeywords: safeArr<string>(raw.longTailKeywords),
+    semanticKeywords: safeArr<string>(raw.semanticKeywords),
+    searchIntent: raw.searchIntent?.trim() || "commercial investigation",
+    entities: safeArr<string>(raw.entities),
+    userQuestions: safeArr<string>(raw.userQuestions),
+    relatedSearchTerms: safeArr<string>(raw.relatedSearchTerms),
+    intentGaps: safeArr<string>(raw.intentGaps),
+    shortDescription: raw.shortDescription?.trim() || fallbackMeta,
+    descriptionHtml: typeof raw.descriptionHtml === "string" ? raw.descriptionHtml : "",
+    shouldRewriteDescription: Boolean(raw.shouldRewriteDescription),
+    descriptionRewriteReason: raw.descriptionRewriteReason?.trim() || "SEO preview built from preserved AI output.",
+    suggestedSlug: raw.suggestedSlug?.trim() || product.slug,
+    features: safeArr<string>(raw.features),
+    benefits: safeArr<string>(raw.benefits),
+    ogTitle: raw.ogTitle?.trim() || fallbackTitle,
+    ogDescription: raw.ogDescription?.trim() || fallbackMeta,
+    twitterTitle: raw.twitterTitle?.trim() || fallbackTitle,
+    twitterDescription: raw.twitterDescription?.trim() || fallbackMeta,
+    robotsIndex: raw.robotsIndex !== false,
+    robotsFollow: raw.robotsFollow !== false,
+    imageAltTexts: safeArr(raw.imageAltTexts),
+    faqs: safeArr(raw.faqs),
+    internalLinks: safeArr(raw.internalLinks),
+    editorialNotes: raw.editorialNotes?.trim() || "Generated by Revive AI SEO Center.",
+  }
+}
+
+/**
+ * Pure local, deterministic Stage 6 & 7 finalizer.
+ * NEVER calls Gemini, GSC, GA4, or external research APIs.
+ * Reads preserved generated_payload (or checkpoint.geminiStage.payload) and
+ * atomically prepares & saves the Before vs After preview.
+ */
+export async function finalizePreviewFromSavedRun(params: {
+  runId: string
+  emitEvent?: (type: SeoStreamCallbackEvent["type"], payload: unknown) => void
+  onScore?: (product: ProductSeoSnapshot, payload: GeneratedSeoPayload) => SeoQualityScore
+}): Promise<{
+  status: "awaiting_approval"
+  message: string
+  run: DailyRunRecord
+  progressState: RunProgressState
+}> {
+  await ensureSeoSchema()
+  const run = await getRunRowById(params.runId)
+  if (!run) {
+    throw new Error("SEO run not found for preview preparation.")
+  }
+
+  const product = run.beforeSnapshot
+  const checkpoint: RunStageCheckpoint = run.stageCheckpoint ? JSON.parse(JSON.stringify(run.stageCheckpoint)) : {}
+  const rawPayload = run.generatedPayload || checkpoint.geminiStage?.payload || null
+  if (!rawPayload) {
+    const emptyState = run.progressState || createInitialProgressState(run.aiModel, run.startedAt)
+    emptyState.runId = run.id
+    emptyState.overallStatus = "failed"
+    emptyState.failedStage = "gemini_processing"
+    emptyState.errorCode = "NO_GENERATED_CONTENT"
+    emptyState.errorMessage = "No generated AI content is available yet for this run. Run AI generation first."
+    syncProgressRecoveryFields(emptyState, { status: "failed", checkpoint, previewStatus: "pending" })
+    throw new SeoRunExecutionError(emptyState.errorMessage, {
+      errorCode: "NO_GENERATED_CONTENT",
+      failedStage: "gemini_processing",
+      safeToRetry: true,
+      progressState: emptyState,
+      statusCode: 400,
+    })
+  }
+
+  const startMs = Date.now()
+  const modelUsed = checkpoint.geminiStage?.modelUsed || run.aiModel || "gemini-4-hydrogen"
+  const progressState: RunProgressState = run.progressState
+    ? JSON.parse(JSON.stringify(run.progressState))
+    : createInitialProgressState(modelUsed, run.startedAt)
+
+  progressState.runId = run.id
+  progressState.overallStatus = "processing"
+  progressState.errorCode = null
+  progressState.errorMessage = null
+  progressState.errorDetails = null
+  progressState.failedStage = null
+  progressState.telemetry.previewAttempts = (progressState.telemetry.previewAttempts || 0) + 1
+  progressState.telemetry.geminiModel = modelUsed
+  progressState.telemetry.geminiStatus = "succeeded"
+
+  // Ensure Stages 1-5 remain marked completed — NEVER reset completed stages!
+  for (const key of ["initializing", "selecting_product", "analyzing_product", "fetching_research", "gemini_processing"] as SeoStageKey[]) {
+    const st = progressState.stages.find((s) => s.key === key)
+    if (st && st.status !== "completed") {
+      setStageState(progressState, key, {
+        status: "completed",
+        message: key === "gemini_processing" ? `Preserved AI content ready (${modelUsed}, 0 extra AI calls).` : "Restored from checkpoint.",
+      })
+    }
+  }
+
+  setStageState(progressState, "preparing_preview", {
+    status: "in_progress",
+    completedAt: null,
+    message: "Preparing Before vs After SEO preview locally (0 AI calls)...",
+    substeps: ["Normalizing optional SEO fields", "Computing projected SEO score & technical audit"],
+  })
+  params.emitEvent?.("stage", progressState)
+
+  try {
+    const safePayload = normalizePayloadForPreview(product, rawPayload)
+    const scoreBeforeObj: SeoQualityScore = checkpoint.analyzedProduct?.scoreBeforeObj || scoreSnapshot(product)
+    const technicalAudit = checkpoint.analyzedProduct?.technicalAudit || runTechnicalSeoAudit(product)
+    const research = checkpoint.researchStage?.research || run.research || null
+    const scorer = params.onScore || scoreGeneratedPayload
+    const scoreAfterObj: SeoQualityScore = scorer(product, safePayload)
+
+    const validationReport = {
+      scoreBeforeBreakdown: scoreBeforeObj,
+      scoreAfterBreakdown: scoreAfterObj,
+      technicalAudit,
+      research,
+    }
+
+    setStageState(progressState, "preparing_preview", {
+      status: "completed",
+      message: `SEO preview prepared locally (Score ${scoreBeforeObj.total} → ${scoreAfterObj.total}/100, 0 AI calls).`,
+      substeps: [
+        `SEO title prepared (${safePayload.seoTitle.length} chars)`,
+        `Meta description prepared (${safePayload.metaDescription.length} chars)`,
+        `Before (${scoreBeforeObj.total}/100) vs After (${scoreAfterObj.total}/100)`,
+        `FAQs: ${safePayload.faqs.length} · Images: ${safePayload.imageAltTexts.length} · Links: ${safePayload.internalLinks.length}`,
+      ],
+    })
+
+    setStageState(progressState, "finalizing_draft", {
+      status: "in_progress",
+      completedAt: null,
+      message: "Saving awaiting_approval draft to database (manual SEO remains untouched)...",
+      substeps: ["Persisting preview report & preserving AI output"],
+    })
+
+    const gscUsed = Boolean(research?.gscData?.available)
+    const ga4Used = Boolean(research?.ga4Data?.available)
+    const completedIso = new Date().toISOString()
+    progressState.overallStatus = "awaiting_approval"
+    progressState.completedAt = completedIso
+    progressState.partialPayload = safePayload
+    progressState.streamingField = null
+    progressState.telemetry.totalDurationMs = Math.max(
+      progressState.telemetry.totalDurationMs || 0,
+      Math.max(1, Date.now() - new Date(progressState.startedAt).getTime()),
+    )
+    progressState.telemetry.failedBeforeGemini = null
+    setStageState(progressState, "finalizing_draft", {
+      status: "completed",
+      message: "AI SEO draft saved as awaiting approval. Manual SEO remains preserved.",
+      substeps: [
+        "Draft persisted with status: awaiting_approval",
+        "Manual SEO fields on product are preserved until you review & activate",
+      ],
+    })
+    syncProgressRecoveryFields(progressState, {
+      status: "awaiting_approval",
+      checkpoint,
+      generatedPayload: safePayload,
+      previewStatus: "ready",
+      generatedAt: run.generatedAt || checkpoint.geminiStage?.generatedAt || completedIso,
+      attemptsCount: run.attemptsCount || progressState.attemptsCount || 0,
+    })
+
+    params.emitEvent?.(
+      "log",
+      appendStreamLog(
+        progressState,
+        "finalizing_draft",
+        `Preview ready! SEO score projected from ${scoreBeforeObj.total}/100 to ${scoreAfterObj.total}/100. Review the content below and click Save SEO when ready.`,
+      ),
+    )
+    params.emitEvent?.("stage", progressState)
+
+    await runDbWriteWithRetry(async () => {
+      if (hasDatabaseUrl) {
+        await sql`
+          UPDATE seo_daily_runs SET
+            status = 'awaiting_approval',
+            ai_model = ${modelUsed},
+            gsc_used = ${gscUsed},
+            ga4_used = ${ga4Used},
+            generated_payload = ${JSON.stringify(safePayload)}::jsonb,
+            validation_report = ${JSON.stringify(validationReport)}::jsonb,
+            current_stage = ${progressState.currentStage},
+            preview_status = 'ready',
+            progress_state = ${JSON.stringify(progressState)}::jsonb,
+            stage_checkpoint = ${JSON.stringify(checkpoint)}::jsonb,
+            completed_stages = ${JSON.stringify(progressState.completedStages || [])}::jsonb,
+            score_before = ${scoreBeforeObj.total},
+            score_after = ${scoreAfterObj.total},
+            error_message = NULL,
+            completed_at = NOW(),
+            last_checkpoint_at = NOW(),
+            updated_at = NOW()
+          WHERE id = ${run.id}
+        `
+      } else {
+        const store = getInMemorySeoStore()
+        const idx = store.dailyRuns.findIndex((r) => r.id === run.id)
+        if (idx !== -1) {
+          store.dailyRuns[idx] = {
+            ...store.dailyRuns[idx],
+            status: "awaiting_approval",
+            currentStage: progressState.currentStage,
+            previewStatus: "ready",
+            generatedContentPreserved: true,
+            completedStages: progressState.completedStages,
+            progressState: JSON.parse(JSON.stringify(progressState)),
+            stageCheckpoint: JSON.parse(JSON.stringify(checkpoint)),
+            aiModel: modelUsed,
+            gscUsed,
+            ga4Used,
+            generatedPayload: safePayload,
+            scoreBefore: scoreBeforeObj.total,
+            scoreAfter: scoreAfterObj.total,
+            scoreBeforeBreakdown: scoreBeforeObj,
+            scoreAfterBreakdown: scoreAfterObj,
+            technicalAudit,
+            research: research || undefined,
+            errorMessage: null,
+            completedAt: completedIso,
+            lastCheckpointAt: completedIso,
+            updatedAt: completedIso,
+          }
+        }
+      }
+    }, "Saving SEO preview draft", 3)
+
+    const completedRun = (await getRunRowById(run.id))!
+    return {
+      status: "awaiting_approval",
+      message: `AI SEO analysis completed for ${product.name}. Review Before vs After and choose whether to save draft or activate AI SEO.`,
+      run: completedRun,
+      progressState,
+    }
+  } catch (err) {
+    const rawMsg = redactErrorMessage(err)
+    const msg = `AI content IS safely preserved in the database, but preview preparation failed: ${rawMsg}. Retry Preview Preparation (0 AI calls).`
+    const nowIso = new Date().toISOString()
+    progressState.overallStatus = "failed"
+    progressState.failedStage = "preparing_preview"
+    progressState.errorCode = "PREVIEW_RETRY_READY"
+    progressState.errorMessage = msg
+    progressState.safeToRetry = true
+    progressState.completedAt = nowIso
+    progressState.updatedAt = nowIso
+    progressState.telemetry.totalDurationMs = Math.max(
+      progressState.telemetry.totalDurationMs || 0,
+      Math.max(1, Date.now() - startMs),
+    )
+    setStageState(progressState, "preparing_preview", {
+      status: "failed",
+      message: msg,
+    })
+    syncProgressRecoveryFields(progressState, {
+      status: "failed",
+      checkpoint,
+      generatedPayload: rawPayload,
+      previewStatus: "failed",
+      generatedAt: run.generatedAt || checkpoint.geminiStage?.generatedAt || null,
+      attemptsCount: run.attemptsCount || 0,
+    })
+    params.emitEvent?.("log", appendStreamLog(progressState, "preparing_preview", msg))
+    params.emitEvent?.("stage", progressState)
+
+    // Best-effort status persist while keeping generated_payload untouched!
+    try {
+      if (hasDatabaseUrl) {
+        await sql`
+          UPDATE seo_daily_runs SET
+            status = 'failed',
+            current_stage = 'preparing_preview',
+            preview_status = 'failed',
+            error_message = ${msg},
+            progress_state = ${JSON.stringify(progressState)}::jsonb,
+            completed_stages = ${JSON.stringify(progressState.completedStages || [])}::jsonb,
+            completed_at = NOW(),
+            updated_at = NOW()
+          WHERE id = ${run.id}
+        `
+      } else {
+        const store = getInMemorySeoStore()
+        const idx = store.dailyRuns.findIndex((r) => r.id === run.id)
+        if (idx !== -1) {
+          store.dailyRuns[idx].status = "failed"
+          store.dailyRuns[idx].currentStage = "preparing_preview"
+          store.dailyRuns[idx].previewStatus = "failed"
+          store.dailyRuns[idx].generatedContentPreserved = true
+          store.dailyRuns[idx].errorMessage = msg
+          store.dailyRuns[idx].progressState = JSON.parse(JSON.stringify(progressState))
+          store.dailyRuns[idx].completedStages = progressState.completedStages
+          store.dailyRuns[idx].completedAt = nowIso
+          store.dailyRuns[idx].updatedAt = nowIso
+        }
+      }
+    } catch {
+      // Never hide the original preview failure
+    }
+
+    throw new SeoRunExecutionError(msg, {
+      errorCode: "PREVIEW_RETRY_READY",
+      failedStage: "preparing_preview",
+      safeToRetry: true,
+      progressState,
+      statusCode: 500,
+    })
+  }
+}
+
+export async function retryPreviewOnly(runId: string) {
+  return finalizePreviewFromSavedRun({ runId })
+}
+
 export async function runDailySeoOptimization(params: {
   adminEmail: string
   reoptimizeProductId?: string | null
   retryRunId?: string | null
+  phase?: SeoExecutionPhase
   timeoutMs?: number
   abortSignal?: AbortSignal
   onEvent?: (event: SeoStreamCallbackEvent) => void
+  forceRegenerate?: boolean
 }): Promise<{
-  status: "completed_today" | "awaiting_approval" | "in_progress" | "no_eligible_products"
+  status: "completed_today" | "awaiting_approval" | "in_progress" | "no_eligible_products" | "prepared" | "generated"
   message: string
   run?: DailyRunRecord
   progressState?: RunProgressState
 }> {
+  const phase: SeoExecutionPhase = params.phase || "auto"
   const emitEvent = (type: SeoStreamCallbackEvent["type"], payload: unknown) => {
     try {
       params.onEvent?.({ type, payload })
@@ -641,6 +1254,15 @@ export async function runDailySeoOptimization(params: {
   const todayDate = getPakistanDateString()
 
   await releaseStaleProcessingRuns(todayDate)
+
+  // Dedicated Stage 6-7 Preview-Only phase — ZERO Gemini calls, ZERO research calls!
+  if (phase === "preview") {
+    const targetId = params.retryRunId || (await getTodayRun(todayDate))?.id
+    if (!targetId) {
+      throw new Error("No SEO run found to prepare preview for.")
+    }
+    return finalizePreviewFromSavedRun({ runId: targetId, emitEvent })
+  }
 
   // Check existing today state before acquiring lock (or resuming a failed run)
   const existingToday = await getTodayRun(todayDate)
@@ -662,11 +1284,18 @@ export async function runDailySeoOptimization(params: {
       }
     }
     if (existingToday.status === "processing") {
-      return {
-        status: "in_progress",
-        message: "An optimization run is already in progress for today. Tracking live progress...",
-        run: existingToday,
-        progressState: existingToday.progressState || undefined,
+      // Allow phase="generate" to continue the SAME prepared run seamlessly
+      const isPreparedContinuation =
+        phase === "generate" &&
+        Boolean(existingToday.stageCheckpoint?.researchStage?.research) &&
+        !existingToday.generatedPayload
+      if (!isPreparedContinuation) {
+        return {
+          status: "in_progress",
+          message: "An optimization run is already in progress for today. Tracking live progress...",
+          run: existingToday,
+          progressState: existingToday.progressState || undefined,
+        }
       }
     }
   }
@@ -674,28 +1303,57 @@ export async function runDailySeoOptimization(params: {
   let checkpoint: RunStageCheckpoint = {}
   let resumingRun: DailyRunRecord | null = null
   if (params.retryRunId) {
-    if (hasDatabaseUrl) {
-      const retryRows = await sql`SELECT * FROM seo_daily_runs WHERE id = ${params.retryRunId} LIMIT 1`
-      if (retryRows && retryRows.length > 0) resumingRun = mapDbRunRow(retryRows[0])
-    } else {
-      resumingRun = getInMemorySeoStore().dailyRuns.find((r) => r.id === params.retryRunId) || null
-    }
-    if (resumingRun && resumingRun.status === "failed" && resumingRun.beforeSnapshot?.productId) {
-      checkpoint = resumingRun.stageCheckpoint || {}
+    resumingRun = await getRunRowById(params.retryRunId)
+    if (
+      resumingRun &&
+      ["failed", "processing"].includes(resumingRun.status) &&
+      resumingRun.beforeSnapshot?.productId
+    ) {
+      checkpoint = resumingRun.stageCheckpoint ? JSON.parse(JSON.stringify(resumingRun.stageCheckpoint)) : {}
     } else {
       resumingRun = null
     }
-  } else if (existingToday && existingToday.status === "failed" && existingToday.stageCheckpoint) {
-    // Automatically reuse saved checkpoint if retrying same failed run today for the same product
+  } else if (
+    existingToday &&
+    (existingToday.status === "failed" ||
+      (phase === "generate" && existingToday.status === "processing")) &&
+    existingToday.beforeSnapshot?.productId
+  ) {
+    // Automatically reuse saved checkpoint if retrying same failed run today (or continuing a prepared run)
     const sameTarget =
       !params.reoptimizeProductId || String(params.reoptimizeProductId) === String(existingToday.productId)
-    if (sameTarget && existingToday.beforeSnapshot?.productId) {
+    if (sameTarget) {
       resumingRun = existingToday
-      checkpoint = existingToday.stageCheckpoint || {}
+      checkpoint = existingToday.stageCheckpoint ? JSON.parse(JSON.stringify(existingToday.stageCheckpoint)) : {}
     }
   }
 
-  const progressState = createInitialProgressState(settings.geminiModel, startedAtIso)
+  // Shortcut: if generated AI content already exists on the resumed run and we're NOT explicitly forcing regeneration,
+  // NEVER call Gemini again — rebuild preview locally immediately!
+  const preservedExistingPayload =
+    !params.forceRegenerate &&
+    resumingRun &&
+    (resumingRun.generatedPayload || checkpoint.geminiStage?.payload)
+  if (preservedExistingPayload && (phase === "auto" || phase === "generate")) {
+    if (phase === "generate") {
+      return {
+        status: "generated",
+        message: "AI SEO content is already preserved in database (0 extra AI calls). Ready for preview preparation.",
+        run: resumingRun!,
+        progressState: resumingRun!.progressState || undefined,
+      }
+    }
+    return finalizePreviewFromSavedRun({ runId: resumingRun!.id, emitEvent })
+  }
+
+  const progressState =
+    resumingRun?.progressState && Array.isArray(resumingRun.progressState.stages) && phase === "generate"
+      ? (JSON.parse(JSON.stringify(resumingRun.progressState)) as RunProgressState)
+      : createInitialProgressState(settings.geminiModel, startedAtIso)
+  progressState.overallStatus = "processing"
+  progressState.errorCode = null
+  progressState.errorMessage = null
+  progressState.errorDetails = null
   if (resumingRun?.progressState?.failedStage) {
     progressState.telemetry.resumedFromStage = resumingRun.progressState.failedStage
   }
@@ -900,6 +1558,7 @@ export async function runDailySeoOptimization(params: {
       if (idx !== -1) {
         store.dailyRuns[idx].status = "processing"
         store.dailyRuns[idx].errorMessage = null
+        store.dailyRuns[idx].updatedAt = new Date().toISOString()
         store.dailyRuns[idx].progressState = JSON.parse(JSON.stringify(progressState))
       }
     } else {
@@ -1081,8 +1740,20 @@ export async function runDailySeoOptimization(params: {
           `Research ready — GSC: ${progressState.telemetry.gscStatus}, GA4: ${progressState.telemetry.ga4Status}, ${research.autocompleteSuggestions.length} Pakistan autocomplete signal(s), and ${progressState.telemetry.internalLinkCandidatesCount} verified internal link candidate(s). Primary seed keyword: "${research.focusKeyword}".`,
         ),
       )
+      await persistRunProgress(progressState, checkpoint, { strict: true })
+    }
+
+    // If caller requested ONLY Phase 1 (prepare), return immediately so Stage 5 gets its own fresh serverless timeout window!
+    if (phase === "prepare") {
+      syncProgressRecoveryFields(progressState, { status: "processing", checkpoint, previewStatus: "pending" })
       emitEvent("stage", progressState)
-      await persistRunProgress(progressState, checkpoint)
+      const preparedRun = (await getRunRowById(runId))!
+      return {
+        status: "prepared",
+        message: `Prepared product analysis and research checkpoint for ${product.name}.`,
+        run: preparedRun,
+        progressState,
+      }
     }
 
     // Stage 5: Gemini AI Processing (Checkpoint-aware)
@@ -1256,6 +1927,19 @@ export async function runDailySeoOptimization(params: {
             progressState.telemetry.geminiTriedModels = [...list, record]
             await persistRunProgress(progressState, checkpoint)
           },
+          onSkippedCooldown: async (info) => {
+            progressState.telemetry.skippedCooldownModels = info.skippedModels.map((s) => s.model)
+            if (info.reason) {
+              progressState.telemetry.geminiFallbackActivated = true
+              progressState.telemetry.geminiFallbackReason = info.reason
+              emitEvent(
+                "log",
+                appendStreamLog(progressState, "gemini_processing", info.reason),
+              )
+            }
+            emitEvent("stage", progressState)
+            await persistRunProgress(progressState, checkpoint)
+          },
           onResponseReceived: async (model) => {
             progressState.telemetry.geminiModel = model
             progressState.telemetry.geminiStatus = "validating"
@@ -1291,24 +1975,36 @@ export async function runDailySeoOptimization(params: {
 
       payload = genRes.payload
       modelUsed = genRes.modelUsed
-      checkpoint.geminiStage = { payload, modelUsed }
+      const generatedAtIso = new Date().toISOString()
+      checkpoint.geminiStage = {
+        payload,
+        modelUsed,
+        generatedAt: generatedAtIso,
+        attemptsCount: genRes.attemptsCount,
+        fallbackActivated: genRes.fallbackActivated,
+        fallbackReason: genRes.fallbackReason,
+      }
       progressState.partialPayload = payload
       progressState.streamingField = null
+      progressState.generatedAt = generatedAtIso
+      progressState.attemptsCount = (resumingRun?.attemptsCount || 0) + genRes.attemptsCount
+      progressState.generatedContentPreserved = true
       progressState.telemetry.geminiStatus = "succeeded"
       progressState.telemetry.geminiModel = modelUsed
       progressState.telemetry.geminiAttempt = genRes.attemptsCount
       progressState.telemetry.geminiFallbackActivated = genRes.fallbackActivated
       progressState.telemetry.geminiFallbackReason = genRes.fallbackReason
       progressState.telemetry.geminiTriedModels = genRes.triedModels
+      progressState.telemetry.skippedCooldownModels = genRes.skippedCooldownModels
       setStageState(progressState, "gemini_processing", {
         status: "completed",
         message: genRes.fallbackActivated
-          ? `Gemini AI (${modelUsed}, fallback after ${genRes.attemptsCount} attempt(s)) output validated cleanly.`
-          : `Gemini AI (${modelUsed}) output validated cleanly.`,
+          ? `Gemini AI (${modelUsed}, fallback after ${genRes.attemptsCount} attempt(s)) output saved durably.`
+          : `Gemini AI (${modelUsed}) output saved durably.`,
         substeps: [
           `Model used: ${modelUsed}${genRes.fallbackActivated ? ` (primary: ${settings.geminiModel})` : ""}`,
           `Attempts completed: ${genRes.attemptsCount}`,
-          "Full SEO, OG/Twitter, Image SEO & long-form schema verified",
+          "Generated content durably persisted before preview preparation",
           `Verified ${payload.internalLinks.length} internal link(s), ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image(s)`,
         ],
       })
@@ -1317,122 +2013,42 @@ export async function runDailySeoOptimization(params: {
         appendStreamLog(
           progressState,
           "gemini_processing",
-          `Focus keyword selected: "${payload.focusKeyword}". Generated ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image alt text(s), and ${payload.internalLinks.length} verified internal link(s) using ${modelUsed}.`,
+          `Focus keyword selected: "${payload.focusKeyword}". Generated ${payload.faqs.length} FAQ(s), ${payload.imageAltTexts.length} image alt text(s), and ${payload.internalLinks.length} verified internal link(s) using ${modelUsed}. Content safely saved before preview build.`,
         ),
       )
       emitEvent("stage", progressState)
-      await persistRunProgress(progressState, checkpoint)
+
+      // CRITICAL DURABILITY GUARANTEE:
+      // Persist generated_payload + stage_checkpoint.geminiStage with 3x retry BEFORE Stage 6 starts!
+      // If DB write fails, throw immediately so we never lose successful AI output silently.
+      await persistRunProgress(progressState, checkpoint, {
+        strict: true,
+        previewStatus: "pending",
+        generatedPayload: payload,
+        modelUsed,
+        generatedAt: generatedAtIso,
+        attemptsCount: progressState.attemptsCount,
+      })
     }
 
-    // Stage 6: Preparing SEO Preview
-    setStageState(progressState, "preparing_preview", {
-      status: "in_progress",
-      message: "Preparing Before vs After comparison and calculating projected SEO score...",
-      substeps: ["Calculating score breakdown and technical readiness"],
-    })
-    await persistRunProgress(progressState, checkpoint)
-
-    const scoreAfterObj: SeoQualityScore = scoreGeneratedPayload(product, payload)
-    const validationReport = {
-      scoreBeforeBreakdown: scoreBeforeObj,
-      scoreAfterBreakdown: scoreAfterObj,
-      technicalAudit,
-      research,
-    }
-
-    setStageState(progressState, "preparing_preview", {
-      status: "completed",
-      message: `SEO preview prepared (Score ${scoreBeforeObj.total} → ${scoreAfterObj.total}/100).`,
-      substeps: [
-        `SEO title prepared (${payload.seoTitle.length} chars)`,
-        `Meta description prepared (${payload.metaDescription.length} chars)`,
-        `Before (${scoreBeforeObj.total}/100) vs After (${scoreAfterObj.total}/100)`,
-      ],
-    })
-
-    // Stage 7: Finalizing Draft (Manual SEO remains untouched)
-    setStageState(progressState, "finalizing_draft", {
-      status: "in_progress",
-      message: "Saving AI SEO draft for review (manual product SEO remains untouched)...",
-      substeps: ["Saving awaiting_approval draft to database"],
-    })
-
-    const gscUsed = research.gscData.available
-    const ga4Used = research.ga4Data.available
-    const completedIso = new Date().toISOString()
-    progressState.overallStatus = "awaiting_approval"
-    progressState.completedAt = completedIso
-    progressState.telemetry.totalDurationMs = Math.max(1, Date.now() - startMs)
-    progressState.telemetry.failedBeforeGemini = null
-    setStageState(progressState, "finalizing_draft", {
-      status: "completed",
-      message: "AI SEO draft saved as awaiting approval. Manual SEO remains preserved.",
-      substeps: [
-        "Draft persisted with status: awaiting_approval",
-        "Manual SEO fields on product are preserved until you review & activate",
-      ],
-    })
-    emitEvent(
-      "log",
-      appendStreamLog(
+    // If caller requested ONLY Phase 2 (generate), return immediately so Stage 6-7 runs independently!
+    if (phase === "generate") {
+      const savedRun = (await getRunRowById(runId))!
+      return {
+        status: "generated",
+        message: `AI SEO content generated and durably saved using ${modelUsed}. Preparing preview next...`,
+        run: savedRun,
         progressState,
-        "finalizing_draft",
-        `Draft ready! SEO score projected from ${scoreBeforeObj.total}/100 to ${scoreAfterObj.total}/100. Review the content below and click Save SEO when you're ready.`,
-      ),
-    )
-    emitEvent("stage", progressState)
-
-    if (hasDatabaseUrl) {
-      await sql`
-        UPDATE seo_daily_runs SET
-          status = 'awaiting_approval',
-          ai_model = ${modelUsed},
-          gsc_used = ${gscUsed},
-          ga4_used = ${ga4Used},
-          generated_payload = ${JSON.stringify(payload)}::jsonb,
-          validation_report = ${JSON.stringify(validationReport)}::jsonb,
-          current_stage = ${progressState.currentStage},
-          progress_state = ${JSON.stringify(progressState)}::jsonb,
-          stage_checkpoint = ${JSON.stringify(checkpoint)}::jsonb,
-          score_before = ${scoreBeforeObj.total},
-          score_after = ${scoreAfterObj.total},
-          completed_at = NOW(),
-          updated_at = NOW()
-        WHERE id = ${runId}
-      `
-    } else {
-      const store = getInMemorySeoStore()
-      const idx = store.dailyRuns.findIndex((r) => r.id === runId)
-      if (idx !== -1) {
-        store.dailyRuns[idx] = {
-          ...store.dailyRuns[idx],
-          status: "awaiting_approval",
-          currentStage: progressState.currentStage,
-          progressState: JSON.parse(JSON.stringify(progressState)),
-          stageCheckpoint: JSON.parse(JSON.stringify(checkpoint)),
-          aiModel: modelUsed,
-          gscUsed,
-          ga4Used,
-          generatedPayload: payload,
-          scoreBefore: scoreBeforeObj.total,
-          scoreAfter: scoreAfterObj.total,
-          scoreBeforeBreakdown: scoreBeforeObj,
-          scoreAfterBreakdown: scoreAfterObj,
-          technicalAudit,
-          research,
-          completedAt: completedIso,
-        }
       }
     }
 
-    const completedRun = await getTodayRun(todayDate)
-    return {
-      status: "awaiting_approval",
-      message: `AI SEO analysis completed for ${product.name}. Review Before vs After and choose whether to save draft or activate AI SEO.`,
-      run: completedRun!,
-      progressState,
-    }
+    // Stage 6 & 7: Independently reliable local preview preparation & finalization
+    return await finalizePreviewFromSavedRun({ runId, emitEvent })
   } catch (err) {
+    if (err instanceof SeoRunExecutionError) {
+      throw err
+    }
+
     const msg = err instanceof SeoPersistenceValidationError ? err.message : redactErrorMessage(err)
     const failedStage = progressState.currentStage || "gemini_processing"
     let errorCode = "PIPELINE_ERROR"
@@ -1462,6 +2078,7 @@ export async function runDailySeoOptimization(params: {
       else progressState.telemetry.geminiStatus = "failed"
     }
 
+    const hasSavedContent = Boolean(checkpoint.geminiStage?.payload)
     const failedIso = new Date().toISOString()
     progressState.overallStatus = "failed"
     progressState.failedStage = failedStage
@@ -1470,12 +2087,19 @@ export async function runDailySeoOptimization(params: {
     progressState.errorDetails = errorDetails
     progressState.safeToRetry = safeToRetry
     progressState.completedAt = failedIso
-    progressState.telemetry.failedBeforeGemini = !progressState.telemetry.geminiCalled
+    progressState.telemetry.failedBeforeGemini = !progressState.telemetry.geminiCalled && !hasSavedContent
     progressState.telemetry.totalDurationMs = Math.max(1, Date.now() - startMs)
 
     setStageState(progressState, failedStage, {
       status: "failed",
       message: msg,
+    })
+    syncProgressRecoveryFields(progressState, {
+      status: "failed",
+      checkpoint,
+      generatedPayload: checkpoint.geminiStage?.payload || null,
+      previewStatus: hasSavedContent ? "failed" : "pending",
+      attemptsCount: progressState.attemptsCount ?? progressState.telemetry.geminiAttempt ?? 0,
     })
     emitEvent("log", appendStreamLog(progressState, failedStage, msg))
     emitEvent("stage", progressState)
@@ -1486,7 +2110,11 @@ export async function runDailySeoOptimization(params: {
           status = 'failed',
           error_message = ${msg},
           current_stage = ${failedStage},
+          preview_status = ${progressState.previewStatus || "pending"},
           progress_state = ${JSON.stringify(progressState)}::jsonb,
+          stage_checkpoint = ${JSON.stringify(checkpoint)}::jsonb,
+          completed_stages = ${JSON.stringify(progressState.completedStages || [])}::jsonb,
+          attempts_count = GREATEST(attempts_count, ${progressState.attemptsCount ?? 0}),
           completed_at = NOW(),
           updated_at = NOW()
         WHERE id = ${runId}
@@ -1498,8 +2126,13 @@ export async function runDailySeoOptimization(params: {
         store.dailyRuns[idx].status = "failed"
         store.dailyRuns[idx].errorMessage = msg
         store.dailyRuns[idx].currentStage = failedStage
+        store.dailyRuns[idx].previewStatus = progressState.previewStatus
+        store.dailyRuns[idx].generatedContentPreserved = hasSavedContent
+        store.dailyRuns[idx].completedStages = progressState.completedStages
+        store.dailyRuns[idx].stageCheckpoint = JSON.parse(JSON.stringify(checkpoint))
         store.dailyRuns[idx].progressState = JSON.parse(JSON.stringify(progressState))
         store.dailyRuns[idx].completedAt = failedIso
+        store.dailyRuns[idx].updatedAt = failedIso
       }
     }
 

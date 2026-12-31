@@ -55,32 +55,34 @@ async function fetchGoogleAutocomplete(queries: string[]): Promise<{ suggestions
   const suggestions = new Set<string>()
   const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter((q) => q.length >= 3))).slice(0, 3)
 
-  for (const q of uniqueQueries) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 3500)
-    try {
-      const url = `https://suggestqueries.google.com/complete/search?client=firefox&gl=pk&hl=en&q=${encodeURIComponent(q)}`
-      const resp = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; ReviveFurnitureSEO/1.0)" },
-        cache: "no-store",
-        signal: controller.signal,
-      })
-      if (resp.ok) {
-        const data = await resp.json()
-        if (Array.isArray(data) && Array.isArray(data[1])) {
-          for (const item of data[1]) {
-            if (typeof item === "string" && item.trim()) {
-              suggestions.add(item.trim())
+  await Promise.all(
+    uniqueQueries.map(async (q) => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 2000)
+      try {
+        const url = `https://suggestqueries.google.com/complete/search?client=firefox&gl=pk&hl=en&q=${encodeURIComponent(q)}`
+        const resp = await fetch(url, {
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; ReviveFurnitureSEO/1.0)" },
+          cache: "no-store",
+          signal: controller.signal,
+        })
+        if (resp.ok) {
+          const data = await resp.json()
+          if (Array.isArray(data) && Array.isArray(data[1])) {
+            for (const item of data[1]) {
+              if (typeof item === "string" && item.trim()) {
+                suggestions.add(item.trim())
+              }
             }
           }
         }
+      } catch {
+        // Opportunistic lookup; never fail the pipeline
+      } finally {
+        clearTimeout(timer)
       }
-    } catch {
-      // Opportunistic lookup; never fail the pipeline
-    } finally {
-      clearTimeout(timer)
-    }
-  }
+    }),
+  )
 
   return {
     suggestions: Array.from(suggestions).slice(0, 18),
@@ -104,7 +106,7 @@ async function fetchExternalSerpSignals(query: string): Promise<{
   }
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 4500)
+  const timer = setTimeout(() => controller.abort(), 2500)
   try {
     const resp = await fetch("https://google.serper.dev/search", {
       method: "POST",
@@ -183,33 +185,34 @@ export async function fetchCatalogLinkContext(
         }))
     } else {
       const catIds = officeCategories.map((c) => c.id)
-      if (catIds.length > 0) {
-        const relRows = await sql`
-          SELECT DISTINCT p.id::text as id, p.name, p.slug, c.name as category_name
-          FROM products p
-          LEFT JOIN categories c ON p.category_id = c.id
-          LEFT JOIN product_categories pc ON p.id = pc.product_id
-          WHERE p.status = 'active'
-            AND p.id::text <> ${product.productId}
-            AND (p.category_id::text = ANY(${catIds}) OR pc.category_id::text = ANY(${catIds}))
-          ORDER BY p.name ASC
-          LIMIT 10
-        `
-        relatedProducts = (relRows || []).map((r: any) => ({
-          id: String(r.id),
-          name: String(r.name),
-          slug: String(r.slug),
-          categoryName: r.category_name || null,
-        }))
-      }
-
-      const blogRows = await sql`
-        SELECT id::text as id, title, slug, category
-        FROM blog_posts
-        WHERE status = 'published'
-        ORDER BY published_at DESC NULLS LAST, created_at DESC
-        LIMIT 8
-      `
+      const [relRows, blogRows] = await Promise.all([
+        catIds.length > 0
+          ? sql`
+              SELECT DISTINCT p.id::text as id, p.name, p.slug, c.name as category_name
+              FROM products p
+              LEFT JOIN categories c ON p.category_id = c.id
+              LEFT JOIN product_categories pc ON p.id = pc.product_id
+              WHERE p.status = 'active'
+                AND p.id::text <> ${product.productId}
+                AND (p.category_id::text = ANY(${catIds}) OR pc.category_id::text = ANY(${catIds}))
+              ORDER BY p.name ASC
+              LIMIT 10
+            `
+          : Promise.resolve([]),
+        sql`
+          SELECT id::text as id, title, slug, category
+          FROM blog_posts
+          WHERE status = 'published'
+          ORDER BY published_at DESC NULLS LAST, created_at DESC
+          LIMIT 8
+        `,
+      ])
+      relatedProducts = (relRows || []).map((r: any) => ({
+        id: String(r.id),
+        name: String(r.name),
+        slug: String(r.slug),
+        categoryName: r.category_name || null,
+      }))
       relevantBlogs = (blogRows || []).map((b: any) => ({
         id: String(b.id),
         title: String(b.title),
@@ -424,11 +427,49 @@ export async function gatherProductResearchWithMeta(
 
   const attrCtx = buildFurnitureAttributesContext(product)
 
+  const withResearchDeadline = <T,>(promise: Promise<T>, fallback: T, ms = 5500): Promise<T> =>
+    new Promise<T>((resolve) => {
+      const t = setTimeout(() => resolve(fallback), ms)
+      promise
+        .then((val) => {
+          clearTimeout(t)
+          resolve(val)
+        })
+        .catch(() => {
+          clearTimeout(t)
+          resolve(fallback)
+        })
+    })
+
   const [gscData, ga4Data, autocompleteRes, serpRes] = await Promise.all([
-    fetchGscProductData(product.productUrl),
-    fetchGa4ProductMetrics(product.slug),
-    fetchGoogleAutocomplete(seedQueries),
-    fetchExternalSerpSignals(`${product.name} price in Pakistan`),
+    withResearchDeadline(fetchGscProductData(product.productUrl), {
+      available: false,
+      insufficientData: true,
+      reason: "Search Console lookup timed out (>5.5s); continuing with catalog & keyword signals.",
+      pageMetrics: { clicks: 0, impressions: 0, ctr: 0, position: null },
+      topQueries: [],
+      siteOfficeQueries: [],
+    }),
+    withResearchDeadline(fetchGa4ProductMetrics(product.slug), {
+      available: false,
+      insufficientData: true,
+      reason: "GA4 lookup timed out (>5.5s); continuing with catalog & keyword signals.",
+      organicSessions: 0,
+      organicUsers: 0,
+      engagementRate: null,
+      conversions: 0,
+      pageViews: 0,
+    }),
+    withResearchDeadline(fetchGoogleAutocomplete(seedQueries), { suggestions: [], requestsMade: 0 }, 3500),
+    withResearchDeadline(
+      fetchExternalSerpSignals(`${product.name} price in Pakistan`),
+      {
+        serpStatus: "unavailable" as const,
+        serpNote: "SERP lookup timed out (>3.5s); continuing without competitor snippets.",
+        competitorInsights: [],
+      },
+      3500,
+    ),
   ])
 
   const autocompleteSuggestions = autocompleteRes.suggestions

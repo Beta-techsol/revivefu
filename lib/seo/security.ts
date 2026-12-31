@@ -12,6 +12,11 @@ export interface VerifiedAdmin extends User {
 
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32)
 
+export function hasPersistentEncryptionKey(): boolean {
+  const secret = process.env.OAUTH_ENCRYPTION_KEY || process.env.JWT_SECRET
+  return Boolean(secret && secret.trim().length >= 8)
+}
+
 function getDerivedKey(): Buffer {
   const secret = process.env.OAUTH_ENCRYPTION_KEY || process.env.JWT_SECRET
   if (secret && secret.trim().length >= 8) {
@@ -25,23 +30,49 @@ export function encryptSecret(plaintext: string): string {
   const cipher = crypto.createCipheriv("aes-256-gcm", getDerivedKey(), iv)
   const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()])
   const tag = cipher.getAuthTag()
-  return `${iv.toString("base64")}.${tag.toString("base64")}.${encrypted.toString("base64")}`
+  return `v1.${iv.toString("base64")}.${tag.toString("base64")}.${encrypted.toString("base64")}`
 }
 
 export function decryptSecret(ciphertext: string | null | undefined): string | null {
   if (!ciphertext || typeof ciphertext !== "string") return null
   const parts = ciphertext.split(".")
-  if (parts.length !== 3) return null
+  const ivB64 = parts.length === 4 && parts[0] === "v1" ? parts[1] : parts.length === 3 ? parts[0] : null
+  const tagB64 = parts.length === 4 && parts[0] === "v1" ? parts[2] : parts.length === 3 ? parts[1] : null
+  const dataB64 = parts.length === 4 && parts[0] === "v1" ? parts[3] : parts.length === 3 ? parts[2] : null
+  if (!ivB64 || !tagB64 || !dataB64) return null
   try {
-    const iv = Buffer.from(parts[0], "base64")
-    const tag = Buffer.from(parts[1], "base64")
-    const encrypted = Buffer.from(parts[2], "base64")
+    const iv = Buffer.from(ivB64, "base64")
+    const tag = Buffer.from(tagB64, "base64")
+    const encrypted = Buffer.from(dataB64, "base64")
     const decipher = crypto.createDecipheriv("aes-256-gcm", getDerivedKey(), iv)
     decipher.setAuthTag(tag)
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()])
     return decrypted.toString("utf8")
   } catch {
     return null
+  }
+}
+
+export function isTrustedOriginForCookieMutation(request: NextRequest): boolean {
+  const origin = request.headers.get("origin")
+  if (!origin) return true // Non-browser / same-origin requests without Origin header
+  try {
+    const originHost = new URL(origin).host.toLowerCase()
+    const allowedHosts = new Set<string>()
+    const reqHost = (request.headers.get("x-forwarded-host") || request.headers.get("host") || "").split(",")[0].trim().toLowerCase()
+    if (reqHost) allowedHosts.add(reqHost)
+    for (const envUrl of [process.env.APP_URL, process.env.NEXT_PUBLIC_BASE_URL]) {
+      if (envUrl?.trim()) {
+        try {
+          allowedHosts.add(new URL(envUrl.trim()).host.toLowerCase())
+        } catch {
+          // ignore malformed env URL
+        }
+      }
+    }
+    return allowedHosts.has(originHost)
+  } catch {
+    return false
   }
 }
 

@@ -5,7 +5,7 @@ import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
-export const maxDuration = 30
+export const maxDuration = 60
 
 const noStoreHeaders = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",

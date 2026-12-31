@@ -99,8 +99,8 @@ function getConnectionBadgeMeta(integration?: IntegrationStatus): {
   }
 }
 
-function formatVerifiedTimestamp(iso?: string | null): string {
-  if (!iso) return "Never verified"
+function formatVerifiedTimestamp(iso?: string | null, fallback = "Never verified"): string {
+  if (!iso) return fallback
   try {
     return `${new Date(iso).toLocaleString("en-PK", {
       timeZone: "Asia/Karachi",
@@ -109,6 +109,26 @@ function formatVerifiedTimestamp(iso?: string | null): string {
     })} PKT`
   } catch {
     return iso
+  }
+}
+
+function getConnectionHealthLabel(integration?: IntegrationStatus): string {
+  const state = integration?.connectionState
+  switch (state) {
+    case "connected":
+      return "Healthy — Auto-refresh active"
+    case "refreshing":
+      return "Refreshing access token"
+    case "reconnection_required":
+      return "Action required — Reconnect Google account"
+    case "permission_error":
+      return "Property permission error — Check Google access"
+    case "temporarily_unavailable":
+      return "Temporary Google API issue — Saved token preserved"
+    case "configuration_missing":
+      return "Missing Google OAuth client credentials"
+    default:
+      return "Not connected yet"
   }
 }
 
@@ -227,10 +247,11 @@ export default function IntegrationsSettingsPanel({
     }
   }
 
-  const startOAuthPopup = async (provider: "gsc" | "ga4") => {
+  const startOAuthPopup = async (provider: "gsc" | "ga4", options?: { forceConsent?: boolean }) => {
     setBusyKey(`oauth_${provider}`)
     try {
-      const res = await fetch(`/api/admin/seo/oauth/url?provider=${provider}`, { credentials: "include" })
+      const qs = options?.forceConsent ? `&forceConsent=1` : ""
+      const res = await fetch(`/api/admin/seo/oauth/url?provider=${provider}${qs}`, { credentials: "include" })
       const json = await res.json()
       if (!res.ok || !json.success || !json.data?.url) {
         onError(json.error || `Unable to start ${provider.toUpperCase()} OAuth flow.`)
@@ -329,14 +350,16 @@ export default function IntegrationsSettingsPanel({
 
   return (
     <div className="space-y-6">
-      {/* OAuth Callback URI Reference */}
+      {/* OAuth Callback URI Reference & Encryption Readiness */}
       {callbackUrl && (
         <Alert className="bg-blue-50/70 border-blue-200 text-blue-950">
           <KeyRound className="h-4 w-4 text-blue-700" />
-          <AlertTitle className="text-xs font-semibold">Google OAuth Authorized Redirect URI</AlertTitle>
+          <AlertTitle className="text-xs font-semibold">
+            One-Time Automatic Google OAuth (No Manual Refresh Tokens Required)
+          </AlertTitle>
           <AlertDescription className="text-xs flex flex-wrap items-center justify-between gap-2 mt-1">
             <span>
-              Register this exact redirect URI in Google Cloud Console for Search Console &amp; GA4 OAuth clients:{" "}
+              Connect once and refresh tokens are encrypted and saved automatically in Neon PostgreSQL for seamless auto-renewal across deployments. Register this redirect URI in Google Cloud Console:{" "}
               <code className="bg-white px-1.5 py-0.5 rounded border border-blue-200 font-mono text-[11px]">
                 {callbackUrl}
               </code>
@@ -345,6 +368,16 @@ export default function IntegrationsSettingsPanel({
               <Copy className="w-3 h-3 mr-1" />
               {copiedCallback ? "Copied" : "Copy URI"}
             </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {(gsc?.encryptionKeyReady === false || ga4?.encryptionKeyReady === false) && (
+        <Alert className="bg-amber-50 border-amber-300 text-amber-950">
+          <KeyRound className="h-4 w-4 text-amber-700" />
+          <AlertTitle className="text-xs font-semibold">Persistent Encryption Key Recommended</AlertTitle>
+          <AlertDescription className="text-xs mt-1">
+            Set <code className="bg-white px-1 py-0.5 rounded border border-amber-200 font-mono">OAUTH_ENCRYPTION_KEY</code> in your Vercel Environment Variables so encrypted refresh tokens remain readable after deployments and restarts.
           </AlertDescription>
         </Alert>
       )}
@@ -393,15 +426,42 @@ export default function IntegrationsSettingsPanel({
 
             <div className="text-xs text-gray-600 space-y-1.5 bg-gray-50 border border-gray-200 rounded-md p-3">
               <p>
+                <strong>Connection Health:</strong>{" "}
+                <span
+                  className={
+                    gsc?.connected
+                      ? "text-emerald-700 font-medium"
+                      : gsc?.requiresReconnect
+                        ? "text-red-700 font-medium"
+                        : "text-gray-700"
+                  }
+                >
+                  {getConnectionHealthLabel(gsc)}
+                </span>
+              </p>
+              <p>
                 <strong>Client Credentials:</strong>{" "}
                 {gsc?.envReady?.clientId && gsc?.envReady?.clientSecret ? (
                   <span className="text-emerald-700 font-medium">Configured in server env</span>
                 ) : (
-                  <span className="text-amber-700">Set GOOGLE_SEARCH_CONSOLE_CLIENT_ID &amp; SECRET in Vercel Env</span>
+                  <span className="text-amber-700">Set GOOGLE_SEARCH_CONSOLE_CLIENT_ID &amp; SECRET (or shared GOOGLE_OAUTH_CLIENT_ID &amp; SECRET)</span>
                 )}
               </p>
               <p>
-                <strong>Permissions:</strong> <code className="bg-white px-1 rounded border border-gray-200">webmasters.readonly</code>
+                <strong>Token Encryption:</strong>{" "}
+                {gsc?.encryptionKeyReady !== false ? (
+                  <span className="text-emerald-700 font-medium">Ready (server-side AES-256-GCM)</span>
+                ) : (
+                  <span className="text-amber-700 font-medium">Missing OAUTH_ENCRYPTION_KEY</span>
+                )}
+              </p>
+              <p>
+                <strong>Granted Scopes:</strong>{" "}
+                {(gsc?.scopes?.length ? gsc.scopes : ["webmasters.readonly"]).map((scope) => (
+                  <code key={scope} className="bg-white px-1 py-0.5 mr-1 rounded border border-gray-200 text-[10px]">
+                    {scope.replace("https://www.googleapis.com/auth/", "")}
+                  </code>
+                ))}
               </p>
               <p>
                 <strong>Refresh Token:</strong>{" "}
@@ -409,14 +469,19 @@ export default function IntegrationsSettingsPanel({
                   gsc.requiresReconnect ? (
                     <span className="text-red-700 font-medium">Stored (Expired / Revoked)</span>
                   ) : (
-                    <span className="text-emerald-700 font-medium">Stored</span>
+                    <span className="text-emerald-700 font-medium">Stored encrypted in database</span>
                   )
                 ) : (
-                  <span className="text-gray-500">Missing</span>
+                  <span className="text-gray-500">Will be saved automatically on Connect</span>
                 )}
               </p>
               <p>
-                <strong>Last Verified:</strong> {formatVerifiedTimestamp(gsc?.lastVerifiedAt || gsc?.lastCheckedAt)}
+                <strong>Last Successful Refresh:</strong>{" "}
+                {formatVerifiedTimestamp(gsc?.lastRefreshAt, "Not refreshed yet")}
+              </p>
+              <p>
+                <strong>Last Verified:</strong>{" "}
+                {formatVerifiedTimestamp(gsc?.lastApiSuccessAt || gsc?.lastVerifiedAt || gsc?.lastCheckedAt)}
               </p>
               {gsc?.accountEmail && (
                 <p>
@@ -431,19 +496,17 @@ export default function IntegrationsSettingsPanel({
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                onClick={() => startOAuthPopup("gsc")}
-                disabled={busyKey !== null || !gsc?.configured}
-                className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
-              >
-                <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
-                {gsc?.requiresReconnect
-                  ? "Reconnect Google Account"
-                  : gsc?.connected
-                    ? "Re-authorize GSC"
-                    : "Connect Google Search Console"}
-              </Button>
+              {(!gsc?.connected || gsc?.requiresReconnect) && (
+                <Button
+                  size="sm"
+                  onClick={() => startOAuthPopup("gsc", { forceConsent: Boolean(gsc?.requiresReconnect) })}
+                  disabled={busyKey !== null || !gsc?.configured}
+                  className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                  {gsc?.requiresReconnect ? "Reconnect Google Account" : "Connect Google Search Console"}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -453,7 +516,17 @@ export default function IntegrationsSettingsPanel({
                 {busyKey === "test_gsc" ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null}
                 Test Connection
               </Button>
-              {gsc?.source === "oauth_db" && (
+              {gsc?.connected && !gsc?.requiresReconnect && gsc?.configured && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busyKey !== null}
+                  onClick={() => startOAuthPopup("gsc", { forceConsent: true })}
+                >
+                  Switch Account
+                </Button>
+              )}
+              {(gsc?.source === "oauth_db" || gsc?.refreshTokenStored) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -511,15 +584,42 @@ export default function IntegrationsSettingsPanel({
 
             <div className="text-xs text-gray-600 space-y-1.5 bg-gray-50 border border-gray-200 rounded-md p-3">
               <p>
+                <strong>Connection Health:</strong>{" "}
+                <span
+                  className={
+                    ga4?.connected
+                      ? "text-emerald-700 font-medium"
+                      : ga4?.requiresReconnect
+                        ? "text-red-700 font-medium"
+                        : "text-gray-700"
+                  }
+                >
+                  {getConnectionHealthLabel(ga4)}
+                </span>
+              </p>
+              <p>
                 <strong>Client Credentials:</strong>{" "}
                 {ga4?.envReady?.clientId && ga4?.envReady?.clientSecret ? (
                   <span className="text-emerald-700 font-medium">Configured in server env</span>
                 ) : (
-                  <span className="text-amber-700">Set GOOGLE_ANALYTICS_CLIENT_ID &amp; SECRET in Vercel Env</span>
+                  <span className="text-amber-700">Set GOOGLE_ANALYTICS_CLIENT_ID &amp; SECRET (or shared GOOGLE_OAUTH_CLIENT_ID &amp; SECRET)</span>
                 )}
               </p>
               <p>
-                <strong>Permissions:</strong> <code className="bg-white px-1 rounded border border-gray-200">analytics.readonly</code>
+                <strong>Token Encryption:</strong>{" "}
+                {ga4?.encryptionKeyReady !== false ? (
+                  <span className="text-emerald-700 font-medium">Ready (server-side AES-256-GCM)</span>
+                ) : (
+                  <span className="text-amber-700 font-medium">Missing OAUTH_ENCRYPTION_KEY</span>
+                )}
+              </p>
+              <p>
+                <strong>Granted Scopes:</strong>{" "}
+                {(ga4?.scopes?.length ? ga4.scopes : ["analytics.readonly"]).map((scope) => (
+                  <code key={scope} className="bg-white px-1 py-0.5 mr-1 rounded border border-gray-200 text-[10px]">
+                    {scope.replace("https://www.googleapis.com/auth/", "")}
+                  </code>
+                ))}
               </p>
               <p>
                 <strong>Refresh Token:</strong>{" "}
@@ -527,14 +627,19 @@ export default function IntegrationsSettingsPanel({
                   ga4.requiresReconnect ? (
                     <span className="text-red-700 font-medium">Stored (Expired / Revoked)</span>
                   ) : (
-                    <span className="text-emerald-700 font-medium">Stored</span>
+                    <span className="text-emerald-700 font-medium">Stored encrypted in database</span>
                   )
                 ) : (
-                  <span className="text-gray-500">Missing</span>
+                  <span className="text-gray-500">Will be saved automatically on Connect</span>
                 )}
               </p>
               <p>
-                <strong>Last Verified:</strong> {formatVerifiedTimestamp(ga4?.lastVerifiedAt || ga4?.lastCheckedAt)}
+                <strong>Last Successful Refresh:</strong>{" "}
+                {formatVerifiedTimestamp(ga4?.lastRefreshAt, "Not refreshed yet")}
+              </p>
+              <p>
+                <strong>Last Verified:</strong>{" "}
+                {formatVerifiedTimestamp(ga4?.lastApiSuccessAt || ga4?.lastVerifiedAt || ga4?.lastCheckedAt)}
               </p>
               {ga4?.accountEmail && (
                 <p>
@@ -549,19 +654,17 @@ export default function IntegrationsSettingsPanel({
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                onClick={() => startOAuthPopup("ga4")}
-                disabled={busyKey !== null || !ga4?.configured}
-                className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
-              >
-                <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
-                {ga4?.requiresReconnect
-                  ? "Reconnect Google Account"
-                  : ga4?.connected
-                    ? "Re-authorize GA4"
-                    : "Connect Google Analytics 4"}
-              </Button>
+              {(!ga4?.connected || ga4?.requiresReconnect) && (
+                <Button
+                  size="sm"
+                  onClick={() => startOAuthPopup("ga4", { forceConsent: Boolean(ga4?.requiresReconnect) })}
+                  disabled={busyKey !== null || !ga4?.configured}
+                  className="bg-[#C53D39] hover:bg-[#b0322e] text-white"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                  {ga4?.requiresReconnect ? "Reconnect Google Account" : "Connect Google Analytics 4"}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -571,7 +674,17 @@ export default function IntegrationsSettingsPanel({
                 {busyKey === "test_ga4" ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null}
                 Test Connection
               </Button>
-              {ga4?.source === "oauth_db" && (
+              {ga4?.connected && !ga4?.requiresReconnect && ga4?.configured && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busyKey !== null}
+                  onClick={() => startOAuthPopup("ga4", { forceConsent: true })}
+                >
+                  Switch Account
+                </Button>
+              )}
+              {(ga4?.source === "oauth_db" || ga4?.refreshTokenStored) && (
                 <Button
                   variant="outline"
                   size="sm"

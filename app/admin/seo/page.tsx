@@ -513,12 +513,23 @@ export default function AdminSeoPage() {
         }
 
         if (!prepRes.ok || !prepJson.success) {
-          const errMsg = prepJson.error || `Failed to prepare SEO optimization (HTTP ${prepRes.status}).`
+          const errMsg =
+            prepJson.error ||
+            (prepRes.status === 504
+              ? "Server gateway timed out (HTTP 504) while preparing SEO research and database checks. Today's daily slot remains available — please retry once."
+              : `Failed to prepare SEO optimization (HTTP ${prepRes.status}).`)
           setRunningDaily(false)
           setBannerError(errMsg)
           setLiveProgress(
             prepJson.progressState ||
-              buildClientFailureFallback(bootstrap, modelName, prepJson.errorCode || "PREPARE_ERROR", errMsg, "selecting_product", true),
+              buildClientFailureFallback(
+                bootstrap,
+                modelName,
+                prepJson.errorCode || (prepRes.status === 504 ? "PREPARE_TIMEOUT_504" : "PREPARE_ERROR"),
+                errMsg,
+                prepRes.status === 504 ? "fetching_research" : "selecting_product",
+                true,
+              ),
           )
           await loadDashboardData({ skipProgressAttach: true })
           return

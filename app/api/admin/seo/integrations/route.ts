@@ -10,7 +10,7 @@ import {
   saveIntegrationConnection,
 } from "@/lib/seo/google-oauth"
 import { verifyGscConnection } from "@/lib/seo/gsc"
-import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
+import { isTrustedOriginForCookieMutation, redactErrorMessage, requireAdmin } from "@/lib/seo/security"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -56,6 +56,13 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   noStore()
+  if (!isTrustedOriginForCookieMutation(request)) {
+    return NextResponse.json(
+      { success: false, error: "Cross-origin request rejected." },
+      { status: 403, headers: noStoreHeaders },
+    )
+  }
+
   const auth = await requireAdmin(request)
   if (!auth.admin) {
     return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401, headers: noStoreHeaders })

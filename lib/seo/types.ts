@@ -35,6 +35,10 @@ export interface IntegrationStatus {
   tokenExpiresAt?: string | null
   errorCode?: string | null
   lastCheckedAt?: string | null
+  lastRefreshAt?: string | null
+  lastApiSuccessAt?: string | null
+  encryptionKeyReady?: boolean
+  accountId?: string | null
   source: "oauth_db" | "env" | "not_configured"
   accountEmail?: string | null
   siteUrl?: string | null
@@ -48,6 +52,7 @@ export interface IntegrationStatus {
     clientSecret: boolean
     refreshToken: boolean
     targetConfigured: boolean
+    encryptionKey?: boolean
   }
 }
 

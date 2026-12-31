@@ -49,7 +49,7 @@ async function fetchGscWithAutoRefresh(
   attemptRefresh = true,
 ): Promise<any> {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 10000)
+  const timeout = setTimeout(() => controller.abort(), 4000)
 
   try {
     const resp = await fetch(endpoint, {
@@ -219,18 +219,42 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
   const productPath = productUrl.replace(/^https?:\/\/(www\.)?[^/]+/, "")
 
   try {
-    // 1. Page-level totals
-    const pageSummaryResp = await queryGscApi(tokenHolder, siteUrl, {
-      startDate,
-      endDate,
-      dimensions: ["page"],
-      dimensionFilterGroups: [
-        {
-          filters: [{ dimension: "page", operator: "contains", expression: productPath }],
-        },
-      ],
-      rowLimit: 5,
-    })
+    // Run all 3 GSC analytics queries in parallel to cut worst-case latency from ~30s to ~4s
+    const [pageSummaryResp, queryResp, officeResp] = await Promise.all([
+      queryGscApi(tokenHolder, siteUrl, {
+        startDate,
+        endDate,
+        dimensions: ["page"],
+        dimensionFilterGroups: [
+          {
+            filters: [{ dimension: "page", operator: "contains", expression: productPath }],
+          },
+        ],
+        rowLimit: 5,
+      }),
+      queryGscApi(tokenHolder, siteUrl, {
+        startDate,
+        endDate,
+        dimensions: ["query"],
+        dimensionFilterGroups: [
+          {
+            filters: [{ dimension: "page", operator: "contains", expression: productPath }],
+          },
+        ],
+        rowLimit: 20,
+      }),
+      queryGscApi(tokenHolder, siteUrl, {
+        startDate,
+        endDate,
+        dimensions: ["query"],
+        dimensionFilterGroups: [
+          {
+            filters: [{ dimension: "query", operator: "contains", expression: "office" }],
+          },
+        ],
+        rowLimit: 25,
+      }),
+    ])
 
     const summaryRows = Array.isArray(pageSummaryResp.rows) ? pageSummaryResp.rows : []
     const totals = summaryRows.reduce(
@@ -246,19 +270,6 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
       { clicks: 0, impressions: 0, weightedPos: 0 },
     )
 
-    // 2. Product-specific search queries
-    const queryResp = await queryGscApi(tokenHolder, siteUrl, {
-      startDate,
-      endDate,
-      dimensions: ["query"],
-      dimensionFilterGroups: [
-        {
-          filters: [{ dimension: "page", operator: "contains", expression: productPath }],
-        },
-      ],
-      rowLimit: 20,
-    })
-
     const topQueries: GscQueryRow[] = (Array.isArray(queryResp.rows) ? queryResp.rows : []).map((r: any) => ({
       query: String(r.keys?.[0] || ""),
       clicks: Number(r.clicks) || 0,
@@ -266,19 +277,6 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
       ctr: Number(((Number(r.ctr) || 0) * 100).toFixed(2)),
       position: Number((Number(r.position) || 0).toFixed(1)),
     }))
-
-    // 3. Site-wide office queries for semantic discovery
-    const officeResp = await queryGscApi(tokenHolder, siteUrl, {
-      startDate,
-      endDate,
-      dimensions: ["query"],
-      dimensionFilterGroups: [
-        {
-          filters: [{ dimension: "query", operator: "contains", expression: "office" }],
-        },
-      ],
-      rowLimit: 25,
-    })
 
     const siteOfficeQueries: GscQueryRow[] = (Array.isArray(officeResp.rows) ? officeResp.rows : []).map((r: any) => ({
       query: String(r.keys?.[0] || ""),

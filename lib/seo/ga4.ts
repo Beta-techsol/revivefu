@@ -33,7 +33,7 @@ async function runGa4ReportWithAutoRefresh(
 ): Promise<any> {
   const endpoint = `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(propertyId)}:runReport`
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 10000)
+  const timeout = setTimeout(() => controller.abort(), 4000)
 
   try {
     const resp = await fetch(endpoint, {

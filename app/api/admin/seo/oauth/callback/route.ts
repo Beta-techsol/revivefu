@@ -26,7 +26,7 @@ function buildPopupHtml(params: { ok: boolean; provider?: string; message: strin
     type: params.ok ? "SEO_OAUTH_SUCCESS" : "SEO_OAUTH_ERROR",
     provider: params.provider || null,
     message: params.message,
-  })
+  }).replace(/</g, "\\u003c")
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -104,20 +104,29 @@ export async function GET(request: NextRequest) {
     const redirectUri = resolveOAuthCallbackUrl(request.nextUrl.origin)
     const tokenResult = await exchangeAuthorizationCode(parsedState.provider, code, redirectUri)
 
-    await saveIntegrationConnection(parsedState.provider, {
+    const saved = await saveIntegrationConnection(parsedState.provider, {
       refreshToken: tokenResult.refreshToken,
       accessToken: tokenResult.accessToken,
       expiresInSeconds: tokenResult.expiresIn,
       scope: tokenResult.scope,
+      accountId: tokenResult.accountId,
       accountEmail: tokenResult.accountEmail,
       lastError: null,
     })
 
     const label = parsedState.provider === "gsc" ? "Google Search Console" : "Google Analytics 4"
+    if (!saved.refreshTokenAvailable) {
+      return buildPopupHtml({
+        ok: false,
+        provider: parsedState.provider,
+        message: `${label} authorized, but Google did not return a permanent offline refresh token and no valid token is stored yet. Please click Reconnect and approve consent so automatic token refresh can work.`,
+      })
+    }
+
     return buildPopupHtml({
       ok: true,
       provider: parsedState.provider,
-      message: `${label} connected${tokenResult.accountEmail ? ` as ${tokenResult.accountEmail}` : ""}. Returning to Revive AI SEO Center...`,
+      message: `${label} connected${tokenResult.accountEmail ? ` as ${tokenResult.accountEmail}` : ""}. Refresh token encrypted and saved for automatic renewal. Returning to Revive AI SEO Center...`,
     })
   } catch (err) {
     return buildPopupHtml({

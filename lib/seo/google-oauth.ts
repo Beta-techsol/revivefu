@@ -28,14 +28,17 @@ export interface ClassifiedGoogleError {
 
 const inFlightRefreshes = new Map<
   GoogleOAuthProvider,
-  Promise<{
-    accessToken: string | null
-    source: "oauth_db" | "env" | "not_configured"
-    error?: string
-    errorCode?: string
-    connectionState?: IntegrationConnectionState
-    requiresReconnect?: boolean
-  }>
+  {
+    startedAt: number
+    promise: Promise<{
+      accessToken: string | null
+      source: "oauth_db" | "env" | "not_configured"
+      error?: string
+      errorCode?: string
+      connectionState?: IntegrationConnectionState
+      requiresReconnect?: boolean
+    }>
+  }
 >()
 
 export function classifyGoogleOAuthError(
@@ -139,16 +142,18 @@ export function getGoogleClientCredentials(provider: GoogleOAuthProvider): {
   clientSecret: string | null
   envRefreshToken: string | null
 } {
+  const sharedClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() || null
+  const sharedClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || null
   if (provider === "gsc") {
     return {
-      clientId: process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_ID?.trim() || null,
-      clientSecret: process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_SECRET?.trim() || null,
+      clientId: process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_ID?.trim() || sharedClientId,
+      clientSecret: process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_SECRET?.trim() || sharedClientSecret,
       envRefreshToken: process.env.GOOGLE_SEARCH_CONSOLE_REFRESH_TOKEN?.trim() || null,
     }
   }
   return {
-    clientId: process.env.GOOGLE_ANALYTICS_CLIENT_ID?.trim() || null,
-    clientSecret: process.env.GOOGLE_ANALYTICS_CLIENT_SECRET?.trim() || null,
+    clientId: process.env.GOOGLE_ANALYTICS_CLIENT_ID?.trim() || sharedClientId,
+    clientSecret: process.env.GOOGLE_ANALYTICS_CLIENT_SECRET?.trim() || sharedClientSecret,
     envRefreshToken: process.env.GOOGLE_ANALYTICS_REFRESH_TOKEN?.trim() || null,
   }
 }
@@ -160,18 +165,39 @@ export function resolveOAuthCallbackUrl(requestOrigin?: string): string {
   return `${base}/api/admin/seo/oauth/callback`
 }
 
+export async function doesProviderNeedConsent(provider: GoogleOAuthProvider): Promise<boolean> {
+  try {
+    const row = await getIntegrationRow(provider)
+    if (!row) return true
+    const rawEncRefresh = row.encrypted_refresh_token ?? row.encryptedRefreshToken
+    const decrypted = decryptSecret(rawEncRefresh)
+    if (!decrypted) return true
+    const meta = safeJsonParse<IntegrationMetadata>(row.metadata, {})
+    const status = String(row.connection_status ?? row.connectionStatus ?? meta.connectionState ?? "")
+    if (meta.requiresReconnect || status === "reconnection_required" || status === "disconnected") {
+      return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
 export function buildGoogleOAuthUrl(
   provider: GoogleOAuthProvider,
   adminEmail: string,
   requestOrigin?: string,
-): { url: string; callbackUrl: string } {
+  options?: { requireConsent?: boolean },
+): { url: string; callbackUrl: string; promptMode: "consent" | "select_account" } {
   const { clientId } = getGoogleClientCredentials(provider)
   if (!clientId) {
     const envVarName =
       provider === "gsc" ? "GOOGLE_SEARCH_CONSOLE_CLIENT_ID" : "GOOGLE_ANALYTICS_CLIENT_ID"
-    throw new Error(`${envVarName} is not configured in server environment variables.`)
+    throw new Error(`${envVarName} (or GOOGLE_OAUTH_CLIENT_ID) is not configured in server environment variables.`)
   }
 
+  const requireConsent = options?.requireConsent !== false
+  const promptMode: "consent" | "select_account" = requireConsent ? "consent" : "select_account"
   const callbackUrl = resolveOAuthCallbackUrl(requestOrigin)
   const state = signOAuthState({
     provider,
@@ -185,7 +211,7 @@ export function buildGoogleOAuthUrl(
     response_type: "code",
     scope: GOOGLE_OAUTH_SCOPES[provider].join(" "),
     access_type: "offline",
-    prompt: "consent",
+    prompt: promptMode,
     include_granted_scopes: "true",
     state,
   })
@@ -193,6 +219,7 @@ export function buildGoogleOAuthUrl(
   return {
     url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
     callbackUrl,
+    promptMode,
   }
 }
 
@@ -222,14 +249,16 @@ export async function saveIntegrationConnection(
     accessToken?: string | null
     expiresInSeconds?: number | null
     scope?: string | null
+    accountId?: string | null
     accountEmail?: string | null
     siteUrl?: string | null
     propertyId?: string | null
     lastError?: string | null
+    lastRefreshAt?: string | null
     metadataPatch?: Partial<IntegrationMetadata>
     isConfigOnlyUpdate?: boolean
   },
-): Promise<void> {
+): Promise<{ refreshTokenAvailable: boolean; hasNewRefreshToken: boolean }> {
   await ensureSeoSchema()
   const nowIso = new Date().toISOString()
   const expiresAt =
@@ -237,92 +266,130 @@ export async function saveIntegrationConnection(
       ? new Date(Date.now() + data.expiresInSeconds * 1000).toISOString()
       : null
 
-  const encRefresh = data.refreshToken ? encryptSecret(data.refreshToken) : undefined
-  const encAccess = data.accessToken ? encryptSecret(data.accessToken) : undefined
+  const cleanRefresh = data.refreshToken && data.refreshToken.trim() ? data.refreshToken.trim() : null
+  const cleanAccess = data.accessToken && data.accessToken.trim() ? data.accessToken.trim() : null
+  const encRefresh = cleanRefresh ? encryptSecret(cleanRefresh) : undefined
+  const encAccess = cleanAccess ? encryptSecret(cleanAccess) : undefined
   const hasNewToken = Boolean(encRefresh || encAccess)
+  const effectiveRefreshAt = data.lastRefreshAt ?? (hasNewToken ? nowIso : null)
 
   if (!hasDatabaseUrl) {
     const store = getInMemorySeoStore()
     const prev = store.integrations[provider] as any
     const prevMeta = safeJsonParse<IntegrationMetadata>(prev?.metadata, {})
+    const existingValidRefresh = prev?.encryptedRefreshToken && decryptSecret(prev.encryptedRefreshToken) ? prev.encryptedRefreshToken : null
+    // Never overwrite a valid stored refresh token with empty/null!
+    const nextRefresh = encRefresh ?? existingValidRefresh ?? null
+    const refreshTokenAvailable = Boolean(nextRefresh)
+    const nextConnectionState: IntegrationConnectionState = data.isConfigOnlyUpdate
+      ? (prevMeta.connectionState || (prev.isConnected ? "connected" : "disconnected"))
+      : hasNewToken
+        ? refreshTokenAvailable
+          ? "connected"
+          : "reconnection_required"
+        : (prevMeta.connectionState || (prev.isConnected ? "connected" : "disconnected"))
+
     const nextMeta: IntegrationMetadata = data.isConfigOnlyUpdate
       ? { ...prevMeta, ...data.metadataPatch }
       : {
           ...prevMeta,
           ...(hasNewToken
             ? {
-                connectionState: "connected" as IntegrationConnectionState,
-                errorCode: null,
-                requiresReconnect: false,
+                connectionState: nextConnectionState,
+                errorCode: refreshTokenAvailable ? null : "missing_refresh_token",
+                requiresReconnect: !refreshTokenAvailable,
                 lastCheckedAt: nowIso,
+                ...(effectiveRefreshAt ? { lastRefreshAt: effectiveRefreshAt } : {}),
               }
             : {}),
           ...data.metadataPatch,
         }
 
-    const nextRefresh = encRefresh ?? prev.encryptedRefreshToken
     const nextConnected = data.isConfigOnlyUpdate
-      ? prev.isConnected
+      ? Boolean(prev.isConnected)
       : hasNewToken
-        ? Boolean(nextRefresh)
-        : prev.isConnected
+        ? refreshTokenAvailable
+        : Boolean(prev.isConnected)
 
     store.integrations[provider] = {
       ...prev,
       isConnected: nextConnected,
+      connectionStatus: nextMeta.connectionState || nextConnectionState,
       encryptedRefreshToken: nextRefresh,
       encryptedAccessToken: encAccess ?? prev.encryptedAccessToken,
       tokenExpiresAt: expiresAt ?? prev.tokenExpiresAt,
       scope: data.scope ?? prev.scope,
+      accountId: data.accountId ?? prev.accountId ?? null,
       accountEmail: data.accountEmail ?? prev.accountEmail,
       siteUrl: data.siteUrl !== undefined ? data.siteUrl : prev.siteUrl,
       propertyId: data.propertyId !== undefined ? data.propertyId : prev.propertyId,
+      lastRefreshAt: effectiveRefreshAt ?? prev.lastRefreshAt ?? null,
       lastVerifiedAt: data.isConfigOnlyUpdate ? prev.lastVerifiedAt : nowIso,
       lastError: data.isConfigOnlyUpdate ? prev.lastError : (data.lastError ?? null),
       metadata: nextMeta,
     } as any
-    return
+    return { refreshTokenAvailable, hasNewRefreshToken: Boolean(encRefresh) }
   }
 
   const existing = await getIntegrationRow(provider)
   const prevMeta = safeJsonParse<IntegrationMetadata>(existing?.metadata, {})
+  const existingValidRefresh =
+    existing?.encrypted_refresh_token && decryptSecret(existing.encrypted_refresh_token)
+      ? existing.encrypted_refresh_token
+      : null
+  // Never overwrite an existing valid encrypted refresh token with null/empty!
+  const finalRefresh = encRefresh ?? existingValidRefresh ?? null
+  const refreshTokenAvailable = Boolean(finalRefresh)
+  const finalAccess = encAccess ?? existing?.encrypted_access_token ?? null
+  const derivedState: IntegrationConnectionState = data.isConfigOnlyUpdate
+    ? (prevMeta.connectionState || (existing?.is_connected ? "connected" : "disconnected"))
+    : hasNewToken
+      ? refreshTokenAvailable
+        ? "connected"
+        : "reconnection_required"
+      : (prevMeta.connectionState || (existing?.is_connected ? "connected" : "disconnected"))
+
   const nextMeta: IntegrationMetadata = data.isConfigOnlyUpdate
     ? { ...prevMeta, ...data.metadataPatch }
     : {
         ...prevMeta,
         ...(hasNewToken
           ? {
-              connectionState: "connected" as IntegrationConnectionState,
-              errorCode: null,
-              requiresReconnect: false,
+              connectionState: derivedState,
+              errorCode: refreshTokenAvailable ? null : "missing_refresh_token",
+              requiresReconnect: !refreshTokenAvailable,
               lastCheckedAt: nowIso,
+              ...(effectiveRefreshAt ? { lastRefreshAt: effectiveRefreshAt } : {}),
             }
           : {}),
         ...data.metadataPatch,
       }
 
-  const finalRefresh = encRefresh ?? existing?.encrypted_refresh_token ?? null
-  const finalAccess = encAccess ?? existing?.encrypted_access_token ?? null
+  const finalConnectionStatus = nextMeta.connectionState || derivedState
   const finalConnected = data.isConfigOnlyUpdate
     ? Boolean(existing?.is_connected)
     : hasNewToken
-      ? Boolean(finalRefresh)
+      ? refreshTokenAvailable
       : Boolean(existing?.is_connected)
 
   await sql`
     INSERT INTO seo_integrations (
-      provider, is_connected, encrypted_refresh_token, encrypted_access_token,
-      token_expires_at, scope, account_email, site_url, property_id, last_verified_at, last_error, metadata, updated_at
+      provider, is_connected, connection_status, encrypted_refresh_token, encrypted_access_token,
+      token_expires_at, scope, account_id, account_email, site_url, property_id,
+      last_refresh_at, last_verified_at, last_error, metadata, updated_at
     ) VALUES (
       ${provider},
       ${finalConnected},
+      ${finalConnectionStatus},
       ${finalRefresh},
       ${finalAccess},
       ${expiresAt},
       ${data.scope ?? existing?.scope ?? null},
+      ${data.accountId ?? existing?.account_id ?? null},
       ${data.accountEmail ?? existing?.account_email ?? null},
       ${data.siteUrl !== undefined ? data.siteUrl : (existing?.site_url ?? null)},
       ${data.propertyId !== undefined ? data.propertyId : (existing?.property_id ?? null)},
+      ${effectiveRefreshAt ? `${effectiveRefreshAt}` : (existing?.last_refresh_at ?? null)}::timestamp,
       ${data.isConfigOnlyUpdate ? (existing?.last_verified_at ?? null) : nowIso},
       ${data.isConfigOnlyUpdate ? (existing?.last_error ?? null) : (data.lastError ?? null)},
       ${JSON.stringify(nextMeta)}::jsonb,
@@ -330,27 +397,55 @@ export async function saveIntegrationConnection(
     )
     ON CONFLICT (provider) DO UPDATE SET
       is_connected = EXCLUDED.is_connected,
+      connection_status = EXCLUDED.connection_status,
       encrypted_refresh_token = COALESCE(EXCLUDED.encrypted_refresh_token, seo_integrations.encrypted_refresh_token),
       encrypted_access_token = COALESCE(EXCLUDED.encrypted_access_token, seo_integrations.encrypted_access_token),
       token_expires_at = COALESCE(EXCLUDED.token_expires_at, seo_integrations.token_expires_at),
       scope = COALESCE(EXCLUDED.scope, seo_integrations.scope),
+      account_id = COALESCE(EXCLUDED.account_id, seo_integrations.account_id),
       account_email = COALESCE(EXCLUDED.account_email, seo_integrations.account_email),
       site_url = COALESCE(EXCLUDED.site_url, seo_integrations.site_url),
       property_id = COALESCE(EXCLUDED.property_id, seo_integrations.property_id),
+      last_refresh_at = COALESCE(EXCLUDED.last_refresh_at, seo_integrations.last_refresh_at),
       last_verified_at = EXCLUDED.last_verified_at,
       last_error = EXCLUDED.last_error,
       metadata = EXCLUDED.metadata,
       updated_at = NOW()
   `
+  return { refreshTokenAvailable, hasNewRefreshToken: Boolean(encRefresh) }
 }
 
 export async function disconnectIntegration(provider: GoogleOAuthProvider): Promise<void> {
   await ensureSeoSchema()
+  // Best-effort revocation at Google so permissions are cleanly cleaned up
+  try {
+    const existing = await getIntegrationRow(provider)
+    const rawEncRefresh = existing?.encrypted_refresh_token ?? existing?.encryptedRefreshToken
+    const refreshToken = decryptSecret(rawEncRefresh)
+    if (refreshToken) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 3000)
+      try {
+        await fetch("https://oauth2.googleapis.com/revoke", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: refreshToken }).toString(),
+          signal: controller.signal,
+        })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  } catch {
+    // Non-fatal: always complete local DB disconnect
+  }
+
   const meta: IntegrationMetadata = {
     connectionState: "disconnected",
     errorCode: null,
     requiresReconnect: false,
     lastCheckedAt: new Date().toISOString(),
+    lastRefreshAt: null,
   }
   if (!hasDatabaseUrl) {
     const store = getInMemorySeoStore()
@@ -362,7 +457,7 @@ export async function disconnectIntegration(provider: GoogleOAuthProvider): Prom
       tokenExpiresAt: null,
       accountEmail: null,
       lastError: null,
-      ...( { metadata: meta } as any ),
+      ...({ connectionStatus: "disconnected", accountId: null, lastRefreshAt: null, metadata: meta } as any),
     }
     return
   }
@@ -370,10 +465,13 @@ export async function disconnectIntegration(provider: GoogleOAuthProvider): Prom
   await sql`
     UPDATE seo_integrations SET
       is_connected = false,
+      connection_status = 'disconnected',
       encrypted_refresh_token = NULL,
       encrypted_access_token = NULL,
       token_expires_at = NULL,
+      account_id = NULL,
       account_email = NULL,
+      last_refresh_at = NULL,
       last_error = NULL,
       metadata = ${JSON.stringify(meta)}::jsonb,
       updated_at = NOW()
@@ -392,6 +490,7 @@ export async function recordIntegrationSuccess(provider: GoogleOAuthProvider): P
       store.integrations[provider] = {
         ...prev,
         isConnected: true,
+        connectionStatus: "connected",
         lastVerifiedAt: nowIso,
         lastError: null,
         metadata: {
@@ -420,6 +519,7 @@ export async function recordIntegrationSuccess(provider: GoogleOAuthProvider): P
     await sql`
       UPDATE seo_integrations SET
         is_connected = true,
+        connection_status = 'connected',
         last_verified_at = NOW(),
         last_error = NULL,
         metadata = ${JSON.stringify(nextMeta)}::jsonb,
@@ -457,6 +557,7 @@ export async function recordIntegrationError(
       store.integrations[provider] = {
         ...prev,
         isConnected: classified.requiresReconnect ? false : prev.isConnected,
+        connectionStatus: classified.connectionState,
         ...(classified.requiresReconnect ? { encryptedAccessToken: null, tokenExpiresAt: null } : {}),
         lastError: clean,
         metadata: nextMeta,
@@ -476,10 +577,11 @@ export async function recordIntegrationError(
 
     if (classified.requiresReconnect) {
       await sql`
-        INSERT INTO seo_integrations (provider, is_connected, last_error, metadata, updated_at)
-        VALUES (${provider}, false, ${clean}, ${JSON.stringify(nextMeta)}::jsonb, NOW())
+        INSERT INTO seo_integrations (provider, is_connected, connection_status, last_error, metadata, updated_at)
+        VALUES (${provider}, false, ${classified.connectionState}, ${clean}, ${JSON.stringify(nextMeta)}::jsonb, NOW())
         ON CONFLICT (provider) DO UPDATE SET
           is_connected = false,
+          connection_status = EXCLUDED.connection_status,
           encrypted_access_token = NULL,
           token_expires_at = NULL,
           last_error = EXCLUDED.last_error,
@@ -488,9 +590,10 @@ export async function recordIntegrationError(
       `
     } else {
       await sql`
-        INSERT INTO seo_integrations (provider, is_connected, last_error, metadata, updated_at)
-        VALUES (${provider}, false, ${clean}, ${JSON.stringify(nextMeta)}::jsonb, NOW())
+        INSERT INTO seo_integrations (provider, is_connected, connection_status, last_error, metadata, updated_at)
+        VALUES (${provider}, false, ${classified.connectionState}, ${clean}, ${JSON.stringify(nextMeta)}::jsonb, NOW())
         ON CONFLICT (provider) DO UPDATE SET
+          connection_status = EXCLUDED.connection_status,
           last_error = EXCLUDED.last_error,
           metadata = EXCLUDED.metadata,
           updated_at = NOW()
@@ -511,6 +614,7 @@ export async function exchangeAuthorizationCode(
   accessToken: string
   expiresIn: number
   scope: string
+  accountId: string | null
   accountEmail: string | null
 }> {
   const { clientId, clientSecret } = getGoogleClientCredentials(provider)
@@ -518,36 +622,53 @@ export async function exchangeAuthorizationCode(
     throw new Error(`Google OAuth client credentials are missing for ${provider.toUpperCase()}.`)
   }
 
-  const response = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code,
-      client_id: clientId,
-      client_secret: clientSecret,
-      redirect_uri: redirectUri,
-      grant_type: "authorization_code",
-    }).toString(),
-    cache: "no-store",
-  })
+  const tokenController = new AbortController()
+  const tokenTimer = setTimeout(() => tokenController.abort(), 8000)
+  let response: Response
+  try {
+    response = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+      }).toString(),
+      cache: "no-store",
+      signal: tokenController.signal,
+    })
+  } finally {
+    clearTimeout(tokenTimer)
+  }
 
   const data = await response.json()
   if (!response.ok || !data.access_token) {
     throw new Error(data.error_description || data.error || "Failed to exchange Google OAuth code")
   }
 
+  let accountId: string | null = null
   let accountEmail: string | null = null
   try {
-    const userResp = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-      headers: { Authorization: `Bearer ${data.access_token}` },
-      cache: "no-store",
-    })
-    if (userResp.ok) {
-      const userJson = await userResp.json()
-      accountEmail = userJson.email || null
+    const infoController = new AbortController()
+    const infoTimer = setTimeout(() => infoController.abort(), 4000)
+    try {
+      const userResp = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
+        headers: { Authorization: `Bearer ${data.access_token}` },
+        cache: "no-store",
+        signal: infoController.signal,
+      })
+      if (userResp.ok) {
+        const userJson = await userResp.json()
+        accountId = userJson.id ? String(userJson.id) : null
+        accountEmail = userJson.email || null
+      }
+    } finally {
+      clearTimeout(infoTimer)
     }
   } catch {
-    // Optional email lookup
+    // Optional email/id lookup
   }
 
   return {
@@ -555,6 +676,7 @@ export async function exchangeAuthorizationCode(
     accessToken: data.access_token,
     expiresIn: Number(data.expires_in) || 3500,
     scope: String(data.scope || GOOGLE_OAUTH_SCOPES[provider].join(" ")),
+    accountId,
     accountEmail,
   }
 }
@@ -641,7 +763,7 @@ async function performGoogleTokenRefresh(
 
   try {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 10000)
+    const timer = setTimeout(() => controller.abort(), 4000)
     let resp: Response
     try {
       resp = await fetch("https://oauth2.googleapis.com/token", {
@@ -677,17 +799,21 @@ async function performGoogleTokenRefresh(
       }
     }
 
+    const refreshAtIso = new Date().toISOString()
     await saveIntegrationConnection(provider, {
+      // Persist rotated refresh token if Google returned one; otherwise keep existing valid token!
+      refreshToken: json.refresh_token || undefined,
       accessToken: json.access_token,
       expiresInSeconds: Number(json.expires_in) || 3500,
       scope: json.scope || undefined,
       lastError: null,
+      lastRefreshAt: refreshAtIso,
       metadataPatch: {
         connectionState: "connected",
         errorCode: null,
         requiresReconnect: false,
-        lastRefreshAt: new Date().toISOString(),
-        lastCheckedAt: new Date().toISOString(),
+        lastRefreshAt: refreshAtIso,
+        lastCheckedAt: refreshAtIso,
       },
     })
 
@@ -723,16 +849,19 @@ export async function getValidGoogleAccessToken(
 }> {
   const forceRefresh = Boolean(options?.forceRefresh)
   const existing = inFlightRefreshes.get(provider)
-  if (existing && !forceRefresh) {
-    return existing
+  // Deduplicate concurrent normal refreshes AND concurrent forceRefreshes started within 3s (e.g., parallel GSC queries)
+  if (existing && (!forceRefresh || Date.now() - existing.startedAt < 3000)) {
+    return existing.promise
   }
 
-  const task = performGoogleTokenRefresh(provider, forceRefresh).finally(() => {
-    if (inFlightRefreshes.get(provider) === task) {
+  const startedAt = Date.now()
+  const promise = performGoogleTokenRefresh(provider, forceRefresh).finally(() => {
+    const cur = inFlightRefreshes.get(provider)
+    if (cur && cur.promise === promise) {
       inFlightRefreshes.delete(provider)
     }
   })
 
-  inFlightRefreshes.set(provider, task)
-  return task
+  inFlightRefreshes.set(provider, { startedAt, promise })
+  return promise
 }

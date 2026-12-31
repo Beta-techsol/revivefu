@@ -1,6 +1,10 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { unstable_noStore as noStore } from "next/cache"
-import { buildGoogleOAuthUrl, type GoogleOAuthProvider } from "@/lib/seo/google-oauth"
+import {
+  buildGoogleOAuthUrl,
+  doesProviderNeedConsent,
+  type GoogleOAuthProvider,
+} from "@/lib/seo/google-oauth"
 import { redactErrorMessage, requireAdmin } from "@/lib/seo/security"
 
 export const dynamic = "force-dynamic"
@@ -27,11 +31,16 @@ export async function GET(request: NextRequest) {
 
   try {
     const provider: GoogleOAuthProvider = rawProvider
-    const { url, callbackUrl } = buildGoogleOAuthUrl(provider, auth.admin.email, request.nextUrl.origin)
+    const forceConsentParam = request.nextUrl.searchParams.get("forceConsent")
+    const forceConsent = forceConsentParam === "1" || forceConsentParam === "true"
+    const requireConsent = forceConsent || (await doesProviderNeedConsent(provider))
+    const { url, callbackUrl, promptMode } = buildGoogleOAuthUrl(provider, auth.admin.email, request.nextUrl.origin, {
+      requireConsent,
+    })
     return NextResponse.json(
       {
         success: true,
-        data: { provider, url, callbackUrl },
+        data: { provider, url, callbackUrl, promptMode },
       },
       { headers: noStoreHeaders },
     )

@@ -83,11 +83,14 @@ export function getInMemorySeoStore(): InMemorySeoStore {
           tokenExpiresAt: null,
           scope: null,
           accountEmail: null,
+          accountId: null,
+          connectionStatus: "disconnected",
+          lastRefreshAt: null,
           siteUrl: process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL || "https://revivefurniture.pk/",
           propertyId: null,
           lastVerifiedAt: null,
           lastError: null,
-        },
+        } as any,
         ga4: {
           isConnected: false,
           encryptedRefreshToken: null,
@@ -95,11 +98,14 @@ export function getInMemorySeoStore(): InMemorySeoStore {
           tokenExpiresAt: null,
           scope: null,
           accountEmail: null,
+          accountId: null,
+          connectionStatus: "disconnected",
+          lastRefreshAt: null,
           siteUrl: null,
           propertyId: process.env.GOOGLE_ANALYTICS_PROPERTY_ID || null,
           lastVerifiedAt: null,
           lastError: null,
-        },
+        } as any,
       },
       metadata: {},
       dailyRuns: [],
@@ -301,6 +307,50 @@ export async function ensureSeoSchema(): Promise<void> {
 
   if (!globalForSeo.__reviveSeoSchemaReady) {
     globalForSeo.__reviveSeoSchemaReady = (async () => {
+      // Fast-path probe: on an already-migrated Neon database, a single round-trip (~30–80ms)
+      // avoids 100+ sequential CREATE/ALTER/information_schema queries that cause Vercel 504 cold starts.
+      try {
+        const probeRows = await sql`
+          SELECT
+            (SELECT COUNT(*)::int FROM information_schema.tables
+              WHERE table_schema = current_schema()
+                AND table_name IN (
+                  'seo_settings', 'seo_integrations', 'seo_daily_runs', 'seo_model_health',
+                  'seo_metadata', 'seo_optimization_history', 'seo_keyword_research',
+                  'seo_internal_links', 'category_seo_metadata', 'category_seo_runs', 'category_seo_history'
+                )
+            ) AS seo_table_count,
+            (SELECT COUNT(*)::int FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'seo_daily_runs'
+                AND column_name IN (
+                  'preview_status', 'generated_at', 'attempts_count', 'last_checkpoint_at', 'completed_stages'
+                )
+            ) AS reliability_col_count,
+            (SELECT COUNT(*)::int FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'seo_metadata'
+                AND column_name IN ('og_title', 'twitter_title', 'related_search_terms')
+            ) AS meta_col_count,
+            (SELECT COUNT(*)::int FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'seo_integrations'
+                AND column_name IN ('account_id', 'connection_status', 'last_refresh_at')
+            ) AS oauth_col_count
+        `
+        const p = probeRows?.[0]
+        if (
+          Number(p?.seo_table_count) === 11 &&
+          Number(p?.reliability_col_count) === 5 &&
+          Number(p?.meta_col_count) === 3 &&
+          Number(p?.oauth_col_count) === 3
+        ) {
+          return
+        }
+      } catch {
+        // Fall through to full idempotent schema setup
+      }
+
       // Inspect actual products.id column type in Neon instead of assuming UUID or INTEGER
       const productIdCols = await sql`
         SELECT data_type, udt_name, character_maximum_length
@@ -342,13 +392,16 @@ export async function ensureSeoSchema(): Promise<void> {
         CREATE TABLE IF NOT EXISTS seo_integrations (
           provider VARCHAR(32) PRIMARY KEY CHECK (provider IN ('gsc', 'ga4')),
           is_connected BOOLEAN NOT NULL DEFAULT false,
+          connection_status VARCHAR(32) NOT NULL DEFAULT 'disconnected',
           encrypted_refresh_token TEXT,
           encrypted_access_token TEXT,
           token_expires_at TIMESTAMP,
           scope TEXT,
+          account_id TEXT,
           account_email TEXT,
           site_url TEXT,
           property_id TEXT,
+          last_refresh_at TIMESTAMP,
           last_verified_at TIMESTAMP,
           last_error TEXT,
           metadata JSONB DEFAULT '{}',
@@ -356,7 +409,11 @@ export async function ensureSeoSchema(): Promise<void> {
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
       `
-      await widenCharacterVaryingColumnsToText("seo_integrations", ["account_email", "site_url", "property_id"])
+      await execSafeDdl(`ALTER TABLE seo_integrations ADD COLUMN IF NOT EXISTS account_id TEXT`)
+      await execSafeDdl(`ALTER TABLE seo_integrations ADD COLUMN IF NOT EXISTS connection_status VARCHAR(32) NOT NULL DEFAULT 'disconnected'`)
+      await execSafeDdl(`ALTER TABLE seo_integrations ADD COLUMN IF NOT EXISTS last_refresh_at TIMESTAMP`)
+      await execSafeDdl(`CREATE INDEX IF NOT EXISTS idx_seo_integrations_status ON seo_integrations(connection_status)`)
+      await widenCharacterVaryingColumnsToText("seo_integrations", ["account_id", "account_email", "site_url", "property_id"])
 
       await execSafeDdl(`
         CREATE TABLE IF NOT EXISTS seo_daily_runs (
@@ -920,6 +977,16 @@ function deriveGoogleIntegrationStatus(params: {
       ),
   )
 
+  const hasEncryptionKey = Boolean((process.env.OAUTH_ENCRYPTION_KEY || process.env.JWT_SECRET || "").trim().length >= 8)
+  const storedScopeStr = String(row?.scope || "").trim()
+  const resolvedScopes = storedScopeStr
+    ? storedScopeStr.split(/\s+/).filter(Boolean)
+    : scopes
+  const lastRefreshRaw = row?.last_refresh_at ?? row?.lastRefreshAt ?? meta?.lastRefreshAt ?? null
+  const lastRefreshAt = lastRefreshRaw ? new Date(lastRefreshRaw).toISOString() : null
+  const lastApiSuccessAt = (meta?.lastApiSuccessAt as string | null | undefined) ?? null
+  const accountId = (row?.account_id ?? row?.accountId ?? null) as string | null
+
   let connectionState: IntegrationConnectionState
   if (!hasOAuthClient) {
     connectionState = "configuration_missing"
@@ -937,6 +1004,8 @@ function deriveGoogleIntegrationStatus(params: {
     connectionState = "temporarily_unavailable"
   } else if (meta?.connectionState === "refreshing") {
     connectionState = "refreshing"
+  } else if ((row?.connection_status === "disconnected" || meta?.connectionState === "disconnected") && !envRefresh && !hasDbRefreshToken) {
+    connectionState = "disconnected"
   } else if (meta?.connectionState === "disconnected" && !envRefresh) {
     connectionState = "disconnected"
   } else if ((isConnectedFlag && hasDbRefreshToken) || (envRefresh && hasOAuthClient && targetConfigured)) {
@@ -963,11 +1032,15 @@ function deriveGoogleIntegrationStatus(params: {
     tokenExpiresAt: tokenExpiresAt ? new Date(tokenExpiresAt).toISOString() : null,
     errorCode: errorCode || (errorIndicatesReconnect ? "invalid_grant" : errorIndicatesPermission ? "permission_error" : null),
     lastCheckedAt,
+    lastRefreshAt,
+    lastApiSuccessAt,
+    encryptionKeyReady: hasEncryptionKey,
+    accountId,
     source: hasDbRefreshToken ? "oauth_db" : envRefresh ? "env" : "not_configured",
     accountEmail: row?.account_email || row?.accountEmail || null,
     siteUrl: provider === "gsc" ? siteUrl : undefined,
     propertyId: provider === "ga4" ? propertyId : undefined,
-    scopes,
+    scopes: resolvedScopes,
     lastVerifiedAt: lastVerifiedAt ? new Date(lastVerifiedAt).toISOString() : null,
     lastError,
     envReady: {
@@ -975,6 +1048,7 @@ function deriveGoogleIntegrationStatus(params: {
       clientSecret: envSecret,
       refreshToken: envRefresh,
       targetConfigured,
+      encryptionKey: hasEncryptionKey,
     },
   }
 }
@@ -985,15 +1059,17 @@ export function buildIntegrationSummary(
   ga4Row: any | null,
 ): IntegrationStatus[] {
   const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0)
+  const sharedClientId = Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID?.trim())
+  const sharedClientSecret = Boolean(process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim())
 
-  const gscEnvClientId = Boolean(process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_ID?.trim())
-  const gscEnvSecret = Boolean(process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_SECRET?.trim())
+  const gscEnvClientId = Boolean(process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_ID?.trim()) || sharedClientId
+  const gscEnvSecret = Boolean(process.env.GOOGLE_SEARCH_CONSOLE_CLIENT_SECRET?.trim()) || sharedClientSecret
   const gscEnvRefresh = Boolean(process.env.GOOGLE_SEARCH_CONSOLE_REFRESH_TOKEN?.trim())
   const gscSiteUrl =
     gscRow?.site_url || gscRow?.siteUrl || process.env.GOOGLE_SEARCH_CONSOLE_SITE_URL?.trim() || "https://revivefurniture.pk/"
 
-  const ga4EnvClientId = Boolean(process.env.GOOGLE_ANALYTICS_CLIENT_ID?.trim())
-  const ga4EnvSecret = Boolean(process.env.GOOGLE_ANALYTICS_CLIENT_SECRET?.trim())
+  const ga4EnvClientId = Boolean(process.env.GOOGLE_ANALYTICS_CLIENT_ID?.trim()) || sharedClientId
+  const ga4EnvSecret = Boolean(process.env.GOOGLE_ANALYTICS_CLIENT_SECRET?.trim()) || sharedClientSecret
   const ga4EnvRefresh = Boolean(process.env.GOOGLE_ANALYTICS_REFRESH_TOKEN?.trim())
   const ga4PropId = ga4Row?.property_id || ga4Row?.propertyId || process.env.GOOGLE_ANALYTICS_PROPERTY_ID?.trim() || null
 

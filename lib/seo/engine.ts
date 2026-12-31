@@ -1404,7 +1404,10 @@ export async function runDailySeoOptimization(params: {
   })
 
   try {
-    const eligibleRes = await getEligibleTargetProducts(settings)
+    const [eligibleRes, optimizedMap] = await Promise.all([
+      getEligibleTargetProducts(settings),
+      resumingRun ? Promise.resolve({} as Record<string, string>) : getProductOptimizationTimestamps(),
+    ])
     resolution = eligibleRes.resolution
 
     if (resumingRun) {
@@ -1413,7 +1416,6 @@ export async function runDailySeoOptimization(params: {
       runId = resumingRun.id
     } else {
       const products = await overlayInMemoryMetadata(eligibleRes.products)
-      const optimizedMap = await getProductOptimizationTimestamps()
 
       if (params.reoptimizeProductId) {
         const eligibilityCheck = await isProductEligibleForTargetCategories(params.reoptimizeProductId, settings)

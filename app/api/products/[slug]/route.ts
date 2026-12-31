@@ -48,7 +48,6 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
         p.images,
         p.tags,
         p.material,
-        p.color,
         p.brand,
         p.seo_source,
         p.meta_title,
@@ -181,6 +180,7 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
 
     const transformedProduct = {
       ...product,
+      brand: "Revive Furniture",
       seo_source: resolvedSeo.seoSource,
       meta_title: resolvedSeo.seoTitle || product.meta_title || "",
       meta_description: resolvedSeo.metaDescription || product.meta_description || "",

@@ -42,6 +42,7 @@ STRICT ACCURACY & ANTI-HALLUCINATION RULES (MANDATORY):
 - If a specification says "Not specified in database", omit that claim from copy and list the missing attribute concisely in editorialNotes so the store admin can fill it in later.
 - Never fabricate Google Search Console, Google Analytics, or SERP statistics. If insufficientGscData is true or serpStatus is "unavailable", rely strictly on verified product attributes and any supplied autocomplete signals.
 - Write original, unique, human-sounding professional English suited to Pakistani home-office and corporate buyers.
+- PRODUCT DIFFERENTIATION & ANTI-CANNIBALIZATION: Focus each product on what distinguishes THIS specific model (material, back height, seating mechanism, footprint, desk layout, or target user). Do NOT reuse generic category-only focus keywords already assigned to sibling products or parent category pages.
 - BANNED AI CLICHÉS: never use "elevate your space", "look no further", "game-changer", "in today's fast-paced world", "seamlessly blends", "testament to", "redefine your workspace", "must-have", "unparalleled", "cutting-edge", "boasts", or "nestled".
 
 REQUIRED SEO OUTPUT FIELDS (return valid JSON matching the exact schema):
@@ -102,9 +103,8 @@ export function buildMasterSeoPromptPayload(params: {
       category: product.categoryName,
       allCategories: (product.allCategories || []).map((c) => c.name),
       roomType: product.roomType,
-      brand: product.brand || "Revive Furniture",
+      brand: "Revive Furniture",
       material: product.material || "Not specified in database",
-      color: product.color || "Not specified in database",
       dimensions: product.dimensions || "Not specified in database",
       tags: product.tags || [],
       stockStatus: product.stockQuantity > 0 || product.continueSelling ? "In Stock" : "Out of Stock",

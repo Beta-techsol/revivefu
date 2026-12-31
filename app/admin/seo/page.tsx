@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   AlertCircle,
+  BarChart3,
   CheckCircle2,
   FolderTree,
   History,
@@ -23,6 +24,7 @@ import HistoryRestorePanel from "@/components/admin/seo/history-restore-panel"
 import IntegrationsSettingsPanel from "@/components/admin/seo/integrations-settings-panel"
 import KeywordResearchPanel from "@/components/admin/seo/keyword-research-panel"
 import SeoOverviewPanel, { type OverviewData } from "@/components/admin/seo/seo-overview-panel"
+import SeoPerformancePanel from "@/components/admin/seo/seo-performance-panel"
 import SeoProgressTracker from "@/components/admin/seo/seo-progress-tracker"
 import TechnicalAuditPanel from "@/components/admin/seo/technical-audit-panel"
 import type {
@@ -1058,6 +1060,10 @@ export default function AdminSeoPage() {
             <Search className="w-4 h-4" />
             Keyword Research
           </TabsTrigger>
+          <TabsTrigger value="performance" className="text-xs sm:text-sm gap-1.5">
+            <BarChart3 className="w-4 h-4" />
+            SEO Performance
+          </TabsTrigger>
           <TabsTrigger value="audit" className="text-xs sm:text-sm gap-1.5">
             <ShieldCheck className="w-4 h-4" />
             Technical SEO Audit
@@ -1129,6 +1135,16 @@ export default function AdminSeoPage() {
 
         <TabsContent value="research">
           <KeywordResearchPanel onError={(msg) => setBannerError(msg)} />
+        </TabsContent>
+
+        <TabsContent value="performance">
+          <SeoPerformancePanel
+            onOptimizeProduct={(productId) => {
+              setActiveTab("overview")
+              void handleRunTodaySeo(productId)
+            }}
+            onError={(msg) => setBannerError(msg)}
+          />
         </TabsContent>
 
         <TabsContent value="audit">

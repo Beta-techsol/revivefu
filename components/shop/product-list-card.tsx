@@ -13,7 +13,6 @@ interface Product {
   image: string
   category: string
   material: string
-  color: string
   brand: string
   average_rating: number
   review_count: number
@@ -98,10 +97,9 @@ export function ProductListCard({ product, onQuickView, onAddToCart }: ProductLi
             </span>
           </div>
 
-          {/* Material & Color */}
+          {/* Material */}
           <div className="flex items-center space-x-4 mb-3 text-sm text-gray-600">
             <span>Material: {product.material}</span>
-            <span>Color: {product.color}</span>
           </div>
 
           {/* Price */}

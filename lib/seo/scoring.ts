@@ -56,7 +56,6 @@ export function evaluateSeoQuality(input: {
   shortDescription: string
   description: string
   material: string | null
-  color: string | null
   dimensions?: unknown
   sku: string
   images: string[]
@@ -75,7 +74,6 @@ export function evaluateSeoQuality(input: {
   const categories: SeoScoreCategory[] = []
   const missingAttributes: string[] = []
   if (!input.material) missingAttributes.push("material")
-  if (!input.color) missingAttributes.push("color")
   if (!input.dimensions) missingAttributes.push("dimensions")
   if (!input.sku) missingAttributes.push("sku")
   if (input.images.length === 0) missingAttributes.push("images")
@@ -167,17 +165,17 @@ export function evaluateSeoQuality(input: {
     const issues: string[] = []
     const recommendations: string[] = []
 
-    if (wordCount >= 400) score += 8
-    else if (wordCount >= 180) {
-      score += 5
-      recommendations.push(`Expand detailed description (${wordCount} words) toward 400-700 words with buying & care context.`)
+    if (wordCount >= 280) score += 8
+    else if (wordCount >= 160) {
+      score += 6
+      recommendations.push(`Consider adding practical buyer detail (${wordCount} words) — cover fit, confirmed materials, or Pakistan climate care only if genuinely useful.`)
     } else if (wordCount >= 80) {
       score += 3
-      issues.push(`Detailed description is short (${wordCount} words).`)
-      recommendations.push("Write 400+ words covering design, materials, use-cases, and maintenance.")
+      issues.push(`Detailed description is brief (${wordCount} words).`)
+      recommendations.push("Address real buyer questions: design, confirmed materials, office/home use-cases, and care.")
     } else {
       issues.push(`Detailed description is critically thin (${wordCount} words).`)
-      recommendations.push("Provide structured long-form copy (400+ words) grounded in real product specs.")
+      recommendations.push("Provide grounded, buyer-focused copy covering confirmed specs, comfort, and practical usage.")
     }
 
     const hasH2H3 = /<h[23][^>]*>/i.test(input.description)
@@ -280,7 +278,7 @@ export function evaluateSeoQuality(input: {
       recommendations.push("Add 5-8 genuine customer FAQs supported by product facts.")
     }
 
-    const specScore = (input.sku ? 2 : 0) + (input.material ? 2 : 0) + (input.color ? 2 : 0)
+    const specScore = (input.sku ? 3 : 0) + (input.material ? 3 : 0)
     score += specScore
     if (missingAttributes.length > 0) {
       issues.push(`Missing catalog specs: ${missingAttributes.join(", ")}.`)
@@ -399,7 +397,6 @@ export function scoreSnapshot(snapshot: ProductSeoSnapshot): SeoQualityScore {
     shortDescription: snapshot.shortDescription,
     description: snapshot.description,
     material: snapshot.material,
-    color: snapshot.color,
     dimensions: snapshot.dimensions,
     sku: snapshot.sku,
     images: snapshot.images,
@@ -432,7 +429,6 @@ export function scoreGeneratedPayload(
     shortDescription: payload.shortDescription,
     description: payload.descriptionHtml || snapshot.description,
     material: snapshot.material,
-    color: snapshot.color,
     dimensions: snapshot.dimensions,
     sku: snapshot.sku,
     images: snapshot.images,
@@ -479,7 +475,6 @@ export function evaluateCategorySeoQuality(input: {
     shortDescription: introWords > 0 ? input.shortIntro : "",
     description: wordCount > 0 ? input.seoContentHtml : "",
     material: "Wood / Upholstery",
-    color: "Multi",
     dimensions: "Collection",
     sku: input.categoryName,
     images: ["category"],

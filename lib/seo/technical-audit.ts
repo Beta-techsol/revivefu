@@ -27,11 +27,10 @@ export function buildValidatedProductJsonLd(product: ProductSeoSnapshot): Record
     description: cleanDescription,
     brand: {
       "@type": "Brand",
-      name: product.brand || "Revive Furniture",
+      name: "Revive Furniture",
     },
     ...(product.categoryName ? { category: product.categoryName } : {}),
     ...(product.material ? { material: product.material } : {}),
-    ...(product.color ? { color: product.color } : {}),
     offers: {
       "@type": "Offer",
       url: canonicalUrl,

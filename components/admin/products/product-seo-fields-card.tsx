@@ -206,7 +206,6 @@ interface ProductSeoFieldsCardProps {
   description: string
   sku: string
   material: string
-  color: string
   brand: string
   categoryName?: string
   categorySlug?: string
@@ -225,7 +224,6 @@ export default function ProductSeoFieldsCard({
   description,
   sku,
   material,
-  color,
   brand,
   categoryName,
   categorySlug,
@@ -326,7 +324,6 @@ export default function ProductSeoFieldsCard({
       shortDescription: effectiveShort,
       description: effectiveDesc,
       material: material || null,
-      color: color || null,
       dimensions: undefined,
       sku: sku || "",
       images,
@@ -334,7 +331,7 @@ export default function ProductSeoFieldsCard({
       internalLinksCount: effectiveLinks.length,
       faqsCount: effectiveFaqs.length,
     })
-  }, [value, aiSeo, productName, shortDescription, description, material, color, sku, images, mergedImageSeo, categoryName, effectiveSlug, effectiveCanonical])
+  }, [value, aiSeo, productName, shortDescription, description, material, sku, images, mergedImageSeo, categoryName, effectiveSlug, effectiveCanonical])
 
   // Live Schema Preview Objects
   const schemaPreview = useMemo(() => {
@@ -351,9 +348,8 @@ export default function ProductSeoFieldsCard({
       categorySlug: categorySlug || null,
       allCategories: [],
       roomType: null,
-      brand: brand || "Revive Furniture",
+      brand: "Revive Furniture",
       material: material || null,
-      color: color || null,
       dimensions: null,
       stockQuantity: 1,
       continueSelling: true,
@@ -392,7 +388,7 @@ export default function ProductSeoFieldsCard({
       breadcrumb: buildValidatedBreadcrumbJsonLd(snap),
       faq: buildValidatedFaqJsonLd(value.faqs),
     }
-  }, [value, productName, productPrice, sku, categoryName, categorySlug, brand, material, color, images, shortDescription, description, mergedImageSeo, effectiveSlug, effectiveCanonical])
+  }, [value, productName, productPrice, sku, categoryName, categorySlug, brand, material, images, shortDescription, description, mergedImageSeo, effectiveSlug, effectiveCanonical])
 
   const handleCopyAiToManual = () => {
     if (!aiSeo) return
@@ -560,7 +556,7 @@ export default function ProductSeoFieldsCard({
                   Missing Catalog Attributes: {liveScore.missingAttributes.join(", ")}
                 </AlertTitle>
                 <AlertDescription className="text-[11px]">
-                  Filling material, color, and SKU above improves storefront clarity and SEO completeness without hallucinating specs.
+                  Filling material and SKU above improves storefront clarity and SEO completeness without hallucinating specs.
                 </AlertDescription>
               </Alert>
             )}
@@ -953,7 +949,7 @@ export default function ProductSeoFieldsCard({
                         <Input
                           value={item.altText}
                           onChange={(e) => updateImageSeo(idx, { altText: e.target.value })}
-                          placeholder={`${productName || "Product"} ${color ? `in ${color}` : ""} - View ${idx + 1}`}
+                          placeholder={`${productName || "Product"} - View ${idx + 1}`}
                           className="h-8 text-xs bg-white"
                         />
                         <Label className="text-[11px] text-gray-600 block pt-1">Image Title Attribute</Label>

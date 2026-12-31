@@ -1866,7 +1866,7 @@ export async function generateProductSeoWithGemini(params: {
 
   const isFlagship =
     Number(product.price || 0) >= 75000 &&
-    Boolean(product.material || product.color || product.dimensions)
+    Boolean(product.material || product.dimensions)
   const targetWordRange = isFlagship ? "650-950 words" : "450-720 words"
 
   const systemInstruction = buildMasterSeoSystemInstruction({

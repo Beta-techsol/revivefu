@@ -1,5 +1,6 @@
 import { revalidatePath } from "next/cache"
 import { sql } from "@/lib/db"
+import { getCommercialPriorityTier } from "@/lib/product-catalog-standards"
 import { getEligibleTargetProducts, isProductEligibleForTargetCategories } from "./categories"
 import {
   buildIntegrationSummary,
@@ -737,14 +738,17 @@ export function selectNextEligibleProduct(
     }
   }
 
-  // Detect duplicate titles & descriptions across eligible catalog
+  // Detect duplicate titles, descriptions & cannibalized focus keywords across eligible catalog
   const titleCounts = new Map<string, number>()
   const descCounts = new Map<string, number>()
+  const focusKwCounts = new Map<string, number>()
   for (const p of products) {
     const t = p.seoTitle.trim().toLowerCase()
     const d = p.metaDescription.trim().toLowerCase()
+    const fk = p.focusKeyword.trim().toLowerCase().replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim()
     if (t) titleCounts.set(t, (titleCounts.get(t) || 0) + 1)
     if (d) descCounts.set(d, (descCounts.get(d) || 0) + 1)
+    if (fk && fk.length >= 4) focusKwCounts.set(fk, (focusKwCounts.get(fk) || 0) + 1)
   }
 
   const nowMs = Date.now()
@@ -768,36 +772,57 @@ export function selectNextEligibleProduct(
     const missingMeta = !p.metaDescription.trim()
     const tKey = p.seoTitle.trim().toLowerCase()
     const dKey = p.metaDescription.trim().toLowerCase()
+    const fkKey = p.focusKeyword.trim().toLowerCase().replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim()
     const duplicateMeta = Boolean((tKey && (titleCounts.get(tKey) || 0) > 1) || (dKey && (descCounts.get(dKey) || 0) > 1))
+    const cannibalizedKw = Boolean(fkKey && (focusKwCounts.get(fkKey) || 0) > 1)
     const quality = scoreSnapshot(p)
     const weakSeo = quality.total < 70
     const neverOptimized = !optimizedAtMap[p.productId]
 
-    let priorityTier = 5
+    const commercialTier = getCommercialPriorityTier({
+      name: p.name,
+      slug: p.slug,
+      sku: p.sku,
+      categoryName: p.categoryName,
+      categorySlug: p.categorySlug,
+      allCategories: p.allCategories,
+    })
+
+    let priorityTier = 7
     let reason = "Previously unoptimized Office Furniture product."
 
-    if (missingTitle) {
+    if (commercialTier >= 3 && (missingTitle || missingMeta || duplicateMeta || weakSeo || cannibalizedKw || neverOptimized)) {
       priorityTier = 1
-      reason = "Priority 1: Missing custom SEO title."
-    } else if (missingMeta) {
+      reason = "Priority 1: Commercial flagship hero product (IRB-1 to IRB-7 executive table / chair)."
+    } else if (cannibalizedKw) {
       priorityTier = 2
-      reason = "Priority 2: Missing meta description."
-    } else if (duplicateMeta) {
+      reason = `Priority 2: Shares focus keyword "${p.focusKeyword}" with another product (cannibalization risk).`
+    } else if (commercialTier >= 2 && (missingTitle || missingMeta || duplicateMeta || weakSeo || neverOptimized)) {
+      priorityTier = 2
+      reason = "Priority 2: Commercial priority product (executive table / manager chair)."
+    } else if (missingTitle) {
       priorityTier = 3
-      reason = "Priority 3: Duplicate SEO title or meta description detected."
-    } else if (weakSeo) {
+      reason = "Priority 3: Missing custom SEO title."
+    } else if (missingMeta) {
       priorityTier = 4
-      reason = `Priority 4: Weak or incomplete SEO score (${quality.total}/100).`
-    } else if (neverOptimized) {
+      reason = "Priority 4: Missing meta description."
+    } else if (duplicateMeta) {
       priorityTier = 5
-      reason = "Priority 5: Not yet optimized by Revive AI SEO Center."
+      reason = "Priority 5: Duplicate SEO title or meta description detected."
+    } else if (weakSeo) {
+      priorityTier = 6
+      reason = `Priority 6: Weak or incomplete SEO score (${quality.total}/100).`
+    } else if (neverOptimized) {
+      priorityTier = 7
+      reason = "Priority 7: Not yet optimized by Revive AI SEO Center."
     }
 
-    return { product: p, priorityTier, score: quality.total, reason }
+    return { product: p, priorityTier, commercialTier, score: quality.total, reason }
   })
 
   scoredPool.sort((a, b) => {
     if (a.priorityTier !== b.priorityTier) return a.priorityTier - b.priorityTier
+    if (b.commercialTier !== a.commercialTier) return b.commercialTier - a.commercialTier
     if (a.score !== b.score) return a.score - b.score
     return a.product.name.localeCompare(b.product.name)
   })
@@ -864,7 +889,6 @@ export async function getSeoDashboardOverview() {
             imageUrl: p.images?.[0] || null,
             price: p.price,
             material: p.material || null,
-            color: p.color || null,
             dimensions: p.dimensions || null,
             categoryName: p.categoryName,
             reason: nextCandidate.reason,

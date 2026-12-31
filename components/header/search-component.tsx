@@ -29,7 +29,6 @@ interface SearchProduct {
   // Backward compatibility:
   category_name?: string | null
   material?: string | null
-  color?: string | null
   brand?: string | null
   average_rating: number
   review_count: number

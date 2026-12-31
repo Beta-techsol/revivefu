@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Head from "next/head";
 import ShopPageWrapper from "@/components/shop-page-wrapper";
 
 export const metadata: Metadata = {
@@ -7,6 +6,14 @@ export const metadata: Metadata = {
     "Home Decor Items in Pakistan | Wall Art, Mirrors & Accessories | Revive Furniture",
   description:
     "Beautiful home decor items in Pakistan. Wall art, mirrors, vases, and decorative accessories. Enhance your home's beauty with Revive Furniture's decor collection.",
+  keywords: [
+    "home decor Pakistan",
+    "wall art",
+    "mirrors",
+    "decorative items",
+    "home accessories",
+    "interior decoration Lahore",
+  ],
   openGraph: {
     title:
       "Home Decor Items in Pakistan | Wall Art, Mirrors & Accessories | Revive Furniture",
@@ -50,15 +57,5 @@ export const metadata: Metadata = {
 };
 
 export default function HomeDecorPage() {
-  return (
-    <>
-      <Head>
-        <meta
-          name="keywords"
-          content="home decor Pakistan, wall art, mirrors, decorative items, home accessories, interior decoration Lahore"
-        />
-      </Head>
-      <ShopPageWrapper initialSearch="Home Decor" />
-    </>
-  );
+  return <ShopPageWrapper initialSearch="Home Decor" />;
 }

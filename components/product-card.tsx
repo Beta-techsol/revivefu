@@ -96,7 +96,6 @@ interface Product {
   discount?: number
   category?: string
   material?: string
-  color?: string
   brand?: string
   inStock?: boolean
 }
@@ -148,8 +147,7 @@ export function ProductCard({ product, onQuickView }: ProductCardProps) {
       image: product.image,
       category: product.category || "",
       material: product.material || "",
-      color: product.color || "",
-      brand: product.brand || "",
+      brand: "Revive Furniture",
       rating: product.average_rating || 0,
       reviews: product.review_count || 0,
       inStock: product.inStock !== false,

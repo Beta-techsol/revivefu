@@ -1,5 +1,6 @@
 import type React from "react"
 import type { Metadata } from "next"
+import Script from "next/script"
 import { Inter, Montserrat, Poppins, Dancing_Script } from "next/font/google"
 import "./globals.css"
 import { ThemeProvider } from "@/components/theme-provider"
@@ -14,7 +15,21 @@ import { AuthProvider } from "@/hooks/use-auth"
 import { Header } from "@/components/header"
 import { Footer } from "@/components/footer"
 import WhatsAppWrapper from "@/components/WhatsAppWrapper"
-const Analytics = () => null
+const GA_MEASUREMENT_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim() || ""
+function GoogleAnalyticsTag() {
+  if (!GA_MEASUREMENT_ID || !/^G-[A-Z0-9]+$/i.test(GA_MEASUREMENT_ID)) return null
+  return (
+    <>
+      <Script
+        src={`https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(GA_MEASUREMENT_ID)}`}
+        strategy="afterInteractive"
+      />
+      <Script id="revive-ga4-init" strategy="afterInteractive">
+        {`window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', '${GA_MEASUREMENT_ID}');`}
+      </Script>
+    </>
+  )
+}
 const inter = Inter({ subsets: ["latin"] })
 const montserrat = Montserrat({
   subsets: ["latin"],
@@ -46,9 +61,6 @@ export const metadata: Metadata = {
     telephone: false,
   },
   metadataBase: new URL(process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"),
-  alternates: {
-    canonical: "/",
-  },
   openGraph: {
     title: "Revive Furniture Pakistan - Premium Furniture Store",
     description:
@@ -194,23 +206,7 @@ export default function RootLayout({
             opens: "12:00",
             closes: "21:00",
           },
-          {
-            "@type": "OpeningHoursSpecification",
-            dayOfWeek: "Sunday",
-            opens: "00:00",
-            closes: "00:00",
-            validFrom: "2024-01-01",
-            validThrough: "2024-12-31",
-            description: "Closed on Sundays",
-          },
         ],
-        aggregateRating: {
-          "@type": "AggregateRating",
-          ratingValue: "4.8",
-          reviewCount: "247",
-          bestRating: "5",
-          worstRating: "1",
-        },
         hasOfferCatalog: {
           "@type": "OfferCatalog",
           name: "Revive Furniture Product Categories",
@@ -218,22 +214,22 @@ export default function RootLayout({
             {
               "@type": "OfferCatalog",
               name: "Office Furniture",
-              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/shop?search=Office`,
+              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/office`,
             },
             {
               "@type": "OfferCatalog",
               name: "Home Decor",
-              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/shop?search=Home%20Decor`,
+              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/home-decor`,
             },
             {
               "@type": "OfferCatalog",
               name: "Bed Room Furniture",
-              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/shop?search=Bed%20Room`,
+              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/bed-room`,
             },
             {
               "@type": "OfferCatalog",
               name: "Chairs & Stools",
-              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/shop?search=Chairs%20%26%20Stools`,
+              url: `${process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk"}/chairs-stools`,
             },
           ],
         },
@@ -268,8 +264,6 @@ export default function RootLayout({
           },
         ],
         priceRange: "$$",
-        servesCuisine: "Furniture",
-        acceptsReservations: false,
       },
     ],
   }
@@ -314,7 +308,7 @@ export default function RootLayout({
                   <Footer />
                   <WhatsAppWrapper />
                   <Toaster />
-                  <Analytics />
+                  <GoogleAnalyticsTag />
                 </CompareProvider>
               </WishlistProvider>
             </CartProvider>

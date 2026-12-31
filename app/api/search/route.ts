@@ -56,7 +56,6 @@ export async function GET(request: NextRequest) {
           p.stock_quantity,
           p.images,
           p.material,
-          p.color,
           p.brand,
           COALESCE(p.average_rating::numeric, 0) as average_rating,
           COALESCE(p.review_count, 0) as review_count,
@@ -93,6 +92,7 @@ export async function GET(request: NextRequest) {
         images: typeof product.images === "string" ? product.images : JSON.stringify(product.images || []),
         relevance_score: Number.parseInt(product.relevance_score) || 0,
         categories: Array.isArray(product.categories) ? product.categories : [],
+        brand: "Revive Furniture",
         category_name: Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].name : null,
         category_slug: Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].slug : null,
         category_id: Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].id : null,
@@ -121,7 +121,6 @@ export async function GET(request: NextRequest) {
         p.stock_quantity,
         p.images,
         p.material,
-        p.color,
         p.brand,
         COALESCE(p.average_rating::numeric, 0) as average_rating,
         COALESCE(p.review_count, 0) as review_count,
@@ -150,7 +149,6 @@ export async function GET(request: NextRequest) {
             WHERE pc2.product_id = p.id AND c2.name ILIKE ${`%${searchTerm}%`}
           ) THEN 40 ELSE 0 END +
           CASE WHEN p.material ILIKE ${`%${searchTerm}%`} THEN 30 ELSE 0 END +
-          CASE WHEN p.color ILIKE ${`%${searchTerm}%`} THEN 25 ELSE 0 END +
           CASE WHEN p.brand ILIKE ${`%${searchTerm}%`} THEN 35 ELSE 0 END +
           CASE WHEN rt.name ILIKE ${`%${searchTerm}%`} THEN 45 ELSE 0 END
         ) as relevance_score
@@ -166,7 +164,6 @@ export async function GET(request: NextRequest) {
           p.short_description ILIKE ${searchPattern} OR
           c.name ILIKE ${searchPattern} OR
           p.material ILIKE ${searchPattern} OR
-          p.color ILIKE ${searchPattern} OR
           p.brand ILIKE ${searchPattern} OR
           rt.name ILIKE ${searchPattern} OR
           p.sku ILIKE ${searchPattern}
@@ -239,6 +236,7 @@ export async function GET(request: NextRequest) {
       images: typeof product.images === "string" ? product.images : JSON.stringify(product.images || []),
       relevance_score: Number.parseInt(product.relevance_score) || 0,
       categories: Array.isArray(product.categories) ? product.categories : [],
+      brand: "Revive Furniture",
       category_name: Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].name : null,
       category_slug: Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].slug : null,
       category_id: Array.isArray(product.categories) && product.categories.length > 0 ? product.categories[0].id : null,

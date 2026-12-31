@@ -240,8 +240,7 @@ export default function AdminUploadPage() {
         is_latest: product.assignedFlags?.includes("Latest") || false,
         room_type: product.category.toLowerCase().replace(/\s+/g, "_"),
         material: null,
-        color: null,
-        brand: null,
+        brand: "Revive Furniture",
         weight: product.weight || null,
         tags: product.assignedFlags || [],
       }))

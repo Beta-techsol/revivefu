@@ -24,17 +24,15 @@ interface ProductTabsProps {
 
 export default function ProductTabs({ product }: ProductTabsProps) {
   const hasHtmlMarkup = /<(h2|h3|h4|p|ul|ol|li|strong|em|br|a)\b/i.test(product.description || "")
-  const faqs = Array.isArray(product.faqs) ? product.faqs : []
   const internalLinks = Array.isArray(product.internalLinks) ? product.internalLinks : []
   const relatedSearchTerms = Array.isArray(product.relatedSearchTerms) ? product.relatedSearchTerms : []
 
   return (
     <div className="mt-16">
       <Tabs defaultValue="description" className="w-full">
-        <TabsList className={`grid w-full ${faqs.length > 0 ? "grid-cols-4" : "grid-cols-3"} mb-8`}>
+        <TabsList className="grid w-full grid-cols-3 mb-8">
           <TabsTrigger value="description">Description</TabsTrigger>
           <TabsTrigger value="specifications">Additional Information</TabsTrigger>
-          {faqs.length > 0 && <TabsTrigger value="faqs">FAQs ({faqs.length})</TabsTrigger>}
           <TabsTrigger value="reviews">Customer Reviews ({product.reviews?.length || 0})</TabsTrigger>
         </TabsList>
 
@@ -95,17 +93,6 @@ export default function ProductTabs({ product }: ProductTabsProps) {
             ))}
           </div>
         </TabsContent>
-
-        {faqs.length > 0 && (
-          <TabsContent value="faqs" className="space-y-4">
-            {faqs.map((faq, idx) => (
-              <div key={idx} className="border-b border-gray-200 pb-4">
-                <h3 className="font-semibold text-gray-900 mb-1">{faq.question}</h3>
-                <p className="text-gray-600 leading-relaxed">{faq.answer}</p>
-              </div>
-            ))}
-          </TabsContent>
-        )}
 
         <TabsContent value="reviews" className="space-y-6">
           {product.reviews && product.reviews.length > 0 ? (

@@ -25,7 +25,6 @@ interface Product {
   tags: string | string[]
   description: string
   material: string
-  color: string
   brand: string
   continue_selling?: boolean
   track_quantity?: boolean

@@ -21,8 +21,8 @@ interface Product {
   compare_price?: number
   images: string | string[]
   category_name: string
+  categories?: Array<string | { name?: string; slug?: string }>
   material: string
-  color: string
   brand: string
   average_rating: number
   review_count: number
@@ -44,25 +44,24 @@ interface Product {
   reviews?: number
 }
 
-export default function ShopPage() {
+export default function ShopPage({ initialSearch }: { initialSearch?: string } = {}) {
   const router = useRouter()
   const searchParams = useSearchParams()
 
   const [allProducts, setAllProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
+  const [selectedProduct, setSelectedProduct] = useState<any>(null)
   const [isQuickViewOpen, setIsQuickViewOpen] = useState(false)
   const [filters, setFilters] = useState({
     categories: [] as string[],
     priceRange: [0, 500000] as [number, number],
     materials: [] as string[],
-    colors: [] as string[],
     brands: [] as string[],
     rating: 0,
     inStockOnly: false,
     roomTypes: [] as string[],
-    search: "" as string, // Added search filter
+    search: (initialSearch || "") as string, // Added search filter
   })
 
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid")
@@ -73,10 +72,9 @@ export default function ShopPage() {
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
 
   useEffect(() => {
-    const urlSearch = searchParams.get("search") || ""
+    const urlSearch = searchParams.get("search") || initialSearch || ""
     const urlCategories = searchParams.get("categories")?.split(",").filter(Boolean) || []
     const urlMaterials = searchParams.get("materials")?.split(",").filter(Boolean) || []
-    const urlColors = searchParams.get("colors")?.split(",").filter(Boolean) || []
     const urlBrands = searchParams.get("brands")?.split(",").filter(Boolean) || []
     const urlRoomTypes = searchParams.get("roomTypes")?.split(",").filter(Boolean) || []
     const urlMinPrice = Number.parseInt(searchParams.get("minPrice") || "0")
@@ -92,7 +90,6 @@ export default function ShopPage() {
       categories: urlCategories,
       priceRange: [urlMinPrice, urlMaxPrice],
       materials: urlMaterials,
-      colors: urlColors,
       brands: urlBrands,
       roomTypes: urlRoomTypes,
       rating: urlRating,
@@ -118,7 +115,6 @@ export default function ShopPage() {
     if (newFilters.search) params.set("search", newFilters.search)
     if (newFilters.categories.length > 0) params.set("categories", newFilters.categories.join(","))
     if (newFilters.materials.length > 0) params.set("materials", newFilters.materials.join(","))
-    if (newFilters.colors.length > 0) params.set("colors", newFilters.colors.join(","))
     if (newFilters.brands.length > 0) params.set("brands", newFilters.brands.join(","))
     if (newFilters.roomTypes.length > 0) params.set("roomTypes", newFilters.roomTypes.join(","))
     if (newFilters.priceRange[0] > 0) params.set("minPrice", newFilters.priceRange[0].toString())
@@ -216,8 +212,7 @@ export default function ShopPage() {
       hoverImage: productImages.length > 1 ? productImages[1] : productImages[0],
       category: product.category_name || "",
       material: product.material || "",
-      color: product.color || "",
-      brand: product.brand || "",
+      brand: "Revive Furniture",
       rating: product.average_rating || 0, // ✅ keep
       average_rating: product.average_rating || 0, // ✅ add this
       reviews: product.review_count || 0, // ✅ add this
@@ -242,7 +237,6 @@ export default function ShopPage() {
           product.name,
           product.category_name,
           product.material,
-          product.color,
           product.brand,
           product.room_type,
           product.description,
@@ -289,11 +283,6 @@ if (filters.categories.length > 0) {
 
       // Material filter
       if (filters.materials.length > 0 && !filters.materials.includes(product.material || "")) {
-        return false
-      }
-
-      // Color filter
-      if (filters.colors.length > 0 && !filters.colors.includes(product.color || "")) {
         return false
       }
 
@@ -348,10 +337,14 @@ if (filters.categories.length > 0) {
   const startIndex = (currentPage - 1) * itemsPerPage
   const paginatedProducts = filteredProducts.slice(startIndex, startIndex + itemsPerPage)
 
-  const handleFiltersChange = (newFilters: typeof filters) => {
-    setFilters(newFilters)
+  const handleFiltersChange = (newFilters: Omit<typeof filters, "search"> & { search?: string }) => {
+    const mergedFilters = {
+      ...newFilters,
+      search: newFilters.search ?? filters.search,
+    }
+    setFilters(mergedFilters)
     setCurrentPage(1)
-    updateURL(newFilters, 1, sortBy, viewMode, itemsPerPage)
+    updateURL(mergedFilters, 1, sortBy, viewMode, itemsPerPage)
   }
 
   const handleSortChange = (newSort: string) => {
@@ -385,9 +378,6 @@ if (filters.categories.length > 0) {
       case "materials":
         newFilters.materials = newFilters.materials.filter((item) => item !== value)
         break
-      case "colors":
-        newFilters.colors = newFilters.colors.filter((item) => item !== value)
-        break
       case "brands":
         newFilters.brands = newFilters.brands.filter((item) => item !== value)
         break
@@ -416,7 +406,6 @@ if (filters.categories.length > 0) {
       categories: [],
       priceRange: [0, 500000],
       materials: [],
-      colors: [],
       brands: [],
       roomTypes: [],
       rating: 0,

@@ -1,11 +1,18 @@
 import type { Metadata } from "next"
-import Head from "next/head"
 import ShopPageWrapper from "@/components/shop-page-wrapper"
 
 export const metadata: Metadata = {
   title: "Chairs & Stools in Pakistan | Dining, Office & Bar Chairs | Revive Furniture",
   description:
     "Premium chairs and stools in Pakistan. Dining chairs, office chairs, bar stools, and accent chairs. Comfortable seating solutions at Revive Furniture.",
+  keywords: [
+    "chairs Pakistan",
+    "dining chairs",
+    "office chairs",
+    "bar stools",
+    "accent chairs",
+    "seating furniture Lahore",
+  ],
   openGraph: {
     title: "Chairs & Stools in Pakistan | Dining, Office & Bar Chairs | Revive Furniture",
     description: "Premium chairs and stools in Pakistan. Dining chairs, office chairs, bar stools, and accent chairs.",
@@ -45,15 +52,5 @@ export const metadata: Metadata = {
 }
 
 export default function ChairsStoolsPage() {
-  return (
-    <>
-      <Head>
-        <meta
-          name="keywords"
-          content="chairs Pakistan, dining chairs, office chairs, bar stools, accent chairs, seating furniture Lahore"
-        />
-      </Head>
-      <ShopPageWrapper initialSearch="Chairs & Stools" />
-    </>
-  )
+  return <ShopPageWrapper initialSearch="Chairs & Stools" />
 }

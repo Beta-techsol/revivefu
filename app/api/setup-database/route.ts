@@ -67,8 +67,7 @@ export async function POST() {
         weight DECIMAL(8,2),
         dimensions JSONB,
         material VARCHAR(255),
-        color VARCHAR(100),
-        brand VARCHAR(255),
+        brand VARCHAR(255) DEFAULT 'Revive Furniture',
         status VARCHAR(50) DEFAULT 'active',
         images JSONB DEFAULT '[]',
         primary_image_index INTEGER DEFAULT 0,
@@ -95,7 +94,6 @@ export async function POST() {
       CREATE TABLE IF NOT EXISTS product_variants (
         id SERIAL PRIMARY KEY,
         product_id INTEGER REFERENCES products(id) ON DELETE CASCADE,
-        color VARCHAR(100),
         size VARCHAR(100),
         material VARCHAR(255),
         price DECIMAL(10,2),
@@ -261,7 +259,7 @@ export async function POST() {
     await sql`
       INSERT INTO products (
         name, slug, description, short_description, sku, price, compare_price,
-        category_id, stock_quantity, material, color, brand, status,
+        category_id, stock_quantity, material, brand, status,
         images, is_featured, is_trending, room_type
       ) VALUES
       (
@@ -275,8 +273,7 @@ export async function POST() {
         1,
         15,
         'Fabric',
-        'Gray',
-        'ModernHome',
+        'Revive Furniture',
         'active',
         '["https://images.unsplash.com/photo-1586023492125-27b2c045efd7?w=500", "https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=500"]',
         true,
@@ -294,8 +291,7 @@ export async function POST() {
         3,
         8,
         'Oak Wood',
-        'Natural',
-        'WoodCraft',
+        'Revive Furniture',
         'active',
         '["https://images.unsplash.com/photo-1549497538-303791108f95?w=500"]',
         true,
@@ -313,8 +309,7 @@ export async function POST() {
         4,
         25,
         'Mesh',
-        'Black',
-        'ErgoMax',
+        'Revive Furniture',
         'active',
         '["https://images.unsplash.com/photo-1541558869434-2840d308329a?w=500"]',
         false,

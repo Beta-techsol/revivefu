@@ -35,7 +35,6 @@ export default function ComparePage() {
   const specifications = [
     { key: "dimensions", label: "Dimensions", category: "physical" },
     { key: "material", label: "Material", category: "physical" },
-    { key: "color", label: "Color Options", category: "design" },
     { key: "warranty", label: "Warranty", category: "service" },
     { key: "delivery", label: "Delivery Time", category: "service" },
     { key: "assembly", label: "Assembly Required", category: "service" },
@@ -51,7 +50,6 @@ export default function ComparePage() {
     "1": {
       dimensions: '84" W x 36" D x 32" H',
       material: "Premium Fabric",
-      color: "Gray, Navy, Beige",
       warranty: "5 Years",
       delivery: "2-3 Weeks",
       assembly: "Yes",
@@ -65,7 +63,6 @@ export default function ComparePage() {
     "2": {
       dimensions: '26" W x 26" D x 40" H',
       material: "Mesh & Plastic",
-      color: "Black, White",
       warranty: "3 Years",
       delivery: "1-2 Weeks",
       assembly: "Yes",
@@ -79,7 +76,6 @@ export default function ComparePage() {
     "3": {
       dimensions: '72" W x 36" D x 30" H',
       material: "Solid Wood",
-      color: "Oak, Walnut, Cherry",
       warranty: "10 Years",
       delivery: "4-6 Weeks",
       assembly: "No",

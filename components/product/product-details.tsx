@@ -13,7 +13,6 @@ interface ProductDetailsProps {
     originalPrice?: number
     average_rating: number
     review_count: number
-    colors: { name: string; value: string }[]
     sizes?: string[]
     sku: string
     categories: string[]
@@ -26,7 +25,6 @@ interface ProductDetailsProps {
 }
 
 export default function ProductDetails({ product, onAddToCart, onBuyNow, onCompare }: ProductDetailsProps) {
-  const [selectedColor, setSelectedColor] = useState(product.colors[0]?.name || "")
   const [quantity, setQuantity] = useState(1)
 
   const handleQuantityChange = (change: number) => {
@@ -70,27 +68,6 @@ export default function ProductDetails({ product, onAddToCart, onBuyNow, onCompa
         )}
       </div>
 
-      {/* Colors */}
-      {product.colors.length > 0 && (
-        <div>
-          <h3 className="text-sm font-medium text-gray-900 mb-3">Color</h3>
-          <div className="flex gap-2">
-            {product.colors.map((color) => (
-              <button
-                key={color.name}
-                onClick={() => setSelectedColor(color.name)}
-                className={`w-8 h-8 rounded-full border-2 transition-all duration-200 ${
-                  selectedColor === color.name ? "border-gray-900 scale-110" : "border-gray-300 hover:border-gray-400"
-                }`}
-                style={{ backgroundColor: color.value }}
-                title={color.name}
-              />
-            ))}
-          </div>
-          <p className="text-sm text-gray-600 mt-1">Selected: {selectedColor}</p>
-        </div>
-      )}
-
       {/* Quantity */}
       <div>
         <h3 className="text-sm font-medium text-gray-900 mb-3">Quantity</h3>
@@ -116,7 +93,7 @@ export default function ProductDetails({ product, onAddToCart, onBuyNow, onCompa
       <div className="space-y-3">
         <div className="flex gap-3">
           <Button
-            onClick={() => onAddToCart(quantity, selectedColor, "")}
+            onClick={() => onAddToCart(quantity, "", "")}
             disabled={!product.inStock}
             className="flex-1"
             size="lg"
@@ -128,7 +105,7 @@ export default function ProductDetails({ product, onAddToCart, onBuyNow, onCompa
           </Button>
         </div>
         <Button
-          onClick={() => onBuyNow(quantity, selectedColor, "")}
+          onClick={() => onBuyNow(quantity, "", "")}
           disabled={!product.inStock}
           className="w-full bg-gradient-to-r from-cyan-400 to-cyan-500 hover:from-cyan-500 hover:to-cyan-600"
           size="lg"

@@ -204,7 +204,6 @@ export interface ProductSeoSnapshot {
   roomType: string | null
   brand: string | null
   material: string | null
-  color: string | null
   dimensions: unknown
   stockQuantity: number
   continueSelling: boolean
@@ -253,7 +252,6 @@ export interface CategorySeoSnapshot {
     slug: string
     price: number
     material: string | null
-    color: string | null
   }>
   categoryUrl: string
   seoSource: SeoSource

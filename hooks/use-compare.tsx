@@ -10,7 +10,6 @@ interface CompareItem {
   image: string
   category: string
   material: string
-  color: string
   brand: string
   rating: number
   reviews: number

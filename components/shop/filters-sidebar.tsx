@@ -12,7 +12,6 @@ interface Filters {
   categories: string[]
   priceRange: [number, number]
   materials: string[]
-  colors: string[]
   brands: string[]
   roomTypes: string[]
   rating: number
@@ -28,7 +27,6 @@ interface FiltersSidebarProps {
 function buildFilterOptions(productList: any[]) {
   const allCategories = new Set<string>()
   const materials = new Set<string>()
-  const colors = new Set<string>()
   const roomTypes = new Set<string>()
 
   productList.forEach((product: any) => {
@@ -45,7 +43,6 @@ function buildFilterOptions(productList: any[]) {
       allCategories.add(product.category_name)
     }
     if (product.material) materials.add(product.material)
-    if (product.color) colors.add(product.color)
     const room = product.room_type_name || product.room_type
     if (room) roomTypes.add(room)
   })
@@ -53,7 +50,6 @@ function buildFilterOptions(productList: any[]) {
   return {
     categories: Array.from(allCategories).sort(),
     materials: Array.from(materials).sort(),
-    colors: Array.from(colors).sort(),
     roomTypes: Array.from(roomTypes).sort(),
   }
 }
@@ -62,7 +58,6 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
   const [fetchedOptions, setFetchedOptions] = useState({
     categories: [] as string[],
     materials: [] as string[],
-    colors: [] as string[],
     roomTypes: [] as string[],
   })
 
@@ -99,7 +94,7 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
   }
 
   const handleCheckboxChange = (
-    filterType: "categories" | "materials" | "colors" | "roomTypes",
+    filterType: "categories" | "materials" | "roomTypes",
     value: string,
     checked: boolean,
   ) => {
@@ -113,7 +108,6 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
     switch (filterType) {
       case "categories":
       case "materials":
-      case "colors":
       case "roomTypes":
         handleFilterChange(filterType, [])
         break
@@ -134,7 +128,6 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
       categories: [],
       priceRange: [0, 500000],
       materials: [],
-      colors: [],
       brands: [],
       roomTypes: [],
       rating: 0,
@@ -145,7 +138,6 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
   const hasActiveFilters =
     filters.categories.length > 0 ||
     filters.materials.length > 0 ||
-    filters.colors.length > 0 ||
     filters.roomTypes.length > 0 ||
     filters.priceRange[0] > 0 ||
     filters.priceRange[1] < 500000 ||
@@ -306,39 +298,6 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
 
         <Separator className="my-4 sm:my-6" />
 
-        {/* Colors */}
-        <div className="mb-6">
-          <div className="flex items-center justify-between mb-3">
-            <h4 className="font-medium text-gray-900">Colors</h4>
-            {filters.colors.length > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => clearFilter("colors")}
-                className="h-6 w-6 p-0 text-gray-400 hover:text-gray-600"
-              >
-                <X className="h-3 w-3" />
-              </Button>
-            )}
-          </div>
-          <div className="space-y-2 max-h-40 overflow-y-auto">
-            {availableOptions.colors.map((color) => (
-              <div key={color} className="flex items-center space-x-2">
-                <Checkbox
-                  id={`color-${color}`}
-                  checked={filters.colors.includes(color)}
-                  onCheckedChange={(checked) => handleCheckboxChange("colors", color, checked as boolean)}
-                />
-                <label htmlFor={`color-${color}`} className="text-sm text-gray-700 cursor-pointer flex-1">
-                  {color}
-                </label>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <Separator className="my-4 sm:my-6" />
-
         {/* Rating */}
         <div className="mb-6">
           <div className="flex items-center justify-between mb-3">
@@ -435,19 +394,6 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
                     variant="ghost"
                     size="sm"
                     onClick={() => handleCheckboxChange("materials", material, false)}
-                    className="h-4 w-4 p-0 ml-1 hover:bg-transparent"
-                  >
-                    <X className="h-2 w-2" />
-                  </Button>
-                </Badge>
-              ))}
-              {filters.colors.map((color) => (
-                <Badge key={color} variant="secondary" className="text-xs">
-                  {color}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleCheckboxChange("colors", color, false)}
                     className="h-4 w-4 p-0 ml-1 hover:bg-transparent"
                   >
                     <X className="h-2 w-2" />

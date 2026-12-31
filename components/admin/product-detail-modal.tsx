@@ -31,7 +31,6 @@ export function ProductDetailModal({ isOpen, onClose, productId }: ProductDetail
     dimensions: '84" W x 36" D x 32" H',
     weight: "120 lbs",
     material: "Fabric, Wood Frame",
-    color: "Charcoal Gray",
     warranty: "2 Years",
   }
 
@@ -140,10 +139,6 @@ export function ProductDetailModal({ isOpen, onClose, productId }: ProductDetail
                 <div className="flex justify-between">
                   <span className="text-gray-600">Material:</span>
                   <span className="font-medium">{product.material}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-600">Color:</span>
-                  <span className="font-medium">{product.color}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-gray-600">Warranty:</span>

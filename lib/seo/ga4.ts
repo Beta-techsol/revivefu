@@ -273,3 +273,126 @@ export async function fetchGa4ProductMetrics(productSlug: string): Promise<Ga4Pr
     }
   }
 }
+
+export interface Ga4OrganicOverview {
+  available: boolean
+  reason?: string
+  propertyId: string | null
+  last28d: {
+    sessions: number
+    users: number
+    conversions: number
+    pageViews: number
+    topLandingPages: Array<{ path: string; sessions: number; conversions: number }>
+  } | null
+  prev28d: {
+    sessions: number
+    users: number
+    conversions: number
+    pageViews: number
+  } | null
+}
+
+/**
+ * Fetches site-wide GA4 Organic Search sessions, conversions, and top landing pages
+ * comparing the last 28 days vs previous 28 days. Never fabricates data.
+ */
+export async function fetchGa4OrganicOverview(): Promise<Ga4OrganicOverview> {
+  const propertyId = await getConfiguredGa4PropertyId()
+  const tokenRes = await getValidGoogleAccessToken("ga4")
+  if (!tokenRes.accessToken || !propertyId) {
+    return {
+      available: false,
+      reason: !propertyId
+        ? "GA4 Property ID is not configured."
+        : tokenRes.error || "Google Analytics 4 is not connected.",
+      propertyId,
+      last28d: null,
+      prev28d: null,
+    }
+  }
+
+  const tokenHolder = { accessToken: tokenRes.accessToken }
+  const organicFilter = {
+    filter: {
+      fieldName: "sessionDefaultChannelGroup",
+      stringFilter: { matchType: "EXACT", value: "Organic Search" },
+    },
+  }
+
+  try {
+    const [curRes, prevRes, pagesRes] = await Promise.all([
+      runGa4ReportWithAutoRefresh(tokenHolder, propertyId, {
+        dateRanges: [{ startDate: "28daysAgo", endDate: "yesterday" }],
+        metrics: [
+          { name: "sessions" },
+          { name: "activeUsers" },
+          { name: "conversions" },
+          { name: "screenPageViews" },
+        ],
+        dimensionFilter: organicFilter,
+        limit: 1,
+      }),
+      runGa4ReportWithAutoRefresh(tokenHolder, propertyId, {
+        dateRanges: [{ startDate: "56daysAgo", endDate: "29daysAgo" }],
+        metrics: [
+          { name: "sessions" },
+          { name: "activeUsers" },
+          { name: "conversions" },
+          { name: "screenPageViews" },
+        ],
+        dimensionFilter: organicFilter,
+        limit: 1,
+      }),
+      runGa4ReportWithAutoRefresh(tokenHolder, propertyId, {
+        dateRanges: [{ startDate: "28daysAgo", endDate: "yesterday" }],
+        dimensions: [{ name: "landingPage" }],
+        metrics: [{ name: "sessions" }, { name: "conversions" }],
+        dimensionFilter: organicFilter,
+        orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
+        limit: 15,
+      }),
+    ])
+
+    await recordIntegrationSuccess("ga4")
+
+    const parseTotals = (res: any) => {
+      const m = res?.rows?.[0]?.metricValues || []
+      return {
+        sessions: Number(m[0]?.value || 0),
+        users: Number(m[1]?.value || 0),
+        conversions: Number(m[2]?.value || 0),
+        pageViews: Number(m[3]?.value || 0),
+      }
+    }
+
+    const topLandingPages = (Array.isArray(pagesRes?.rows) ? pagesRes.rows : []).map((r: any) => ({
+      path: String(r.dimensionValues?.[0]?.value || "/"),
+      sessions: Number(r.metricValues?.[0]?.value || 0),
+      conversions: Number(r.metricValues?.[1]?.value || 0),
+    }))
+
+    return {
+      available: true,
+      propertyId,
+      last28d: {
+        ...parseTotals(curRes),
+        topLandingPages,
+      },
+      prev28d: parseTotals(prevRes),
+    }
+  } catch (err) {
+    const msg = redactErrorMessage(err)
+    const statusCode = err instanceof GoogleApiError ? err.status : undefined
+    const oauthErrorCode = err instanceof GoogleApiError ? err.oauthErrorCode : null
+    const classified = await recordIntegrationError("ga4", msg, { statusCode, oauthErrorCode })
+    return {
+      available: false,
+      reason: `GA4 API error: ${classified.message}`,
+      propertyId,
+      last28d: null,
+      prev28d: null,
+    }
+  }
+}
+

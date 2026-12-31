@@ -41,7 +41,6 @@ export interface NextCandidateCardData {
   imageUrl?: string | null
   price?: number
   material?: string | null
-  color?: string | null
   dimensions?: unknown
   categoryName: string | null
   reason: string
@@ -258,7 +257,6 @@ export default function AiSeoWriter({
                 : nextCandidate?.seoStatus || "Needs Optimization",
         reason: todayRun.selectionReason || nextCandidate?.reason || "Selected automatically for today's PKT slot.",
         material: todayRun.beforeSnapshot.material,
-        color: todayRun.beforeSnapshot.color,
         dimensions: todayRun.beforeSnapshot.dimensions,
       }
     : nextCandidate
@@ -274,7 +272,6 @@ export default function AiSeoWriter({
           seoStatus: nextCandidate.seoStatus || "Needs Optimization",
           reason: nextCandidate.reason,
           material: nextCandidate.material,
-          color: nextCandidate.color,
           dimensions: nextCandidate.dimensions,
         }
       : null

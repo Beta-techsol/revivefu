@@ -20,11 +20,10 @@ function buildFurnitureAttributesContext(product: ProductSeoSnapshot): {
   const entities = new Set<string>([
     product.name,
     product.categoryName || "Furniture",
-    product.brand || "Revive Furniture",
+    "Revive Furniture",
     "Pakistan",
   ])
   if (product.material) entities.add(product.material)
-  if (product.color) entities.add(product.color)
   if (product.roomType) entities.add(product.roomType)
   for (const c of product.allCategories || []) {
     if (c.name) entities.add(c.name)
@@ -37,9 +36,6 @@ function buildFurnitureAttributesContext(product: ProductSeoSnapshot): {
   ]
   if (product.material) notes.push(`Confirmed material: ${product.material}`)
   else notes.push("Material not specified in database — avoid inventing wood, fabric, or metal claims.")
-
-  if (product.color) notes.push(`Confirmed color/finish: ${product.color}`)
-  else notes.push("Color/finish not specified — omit color claims unless grounded.")
 
   if (!product.dimensions) {
     notes.push("Dimensions not specified — never fabricate measurements.")

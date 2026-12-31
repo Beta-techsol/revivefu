@@ -37,7 +37,7 @@ export default function NewProductPage() {
   const { toast } = useToast()
 
   const [images, setImages] = useState<string[]>([])
-  const [variants, setVariants] = useState([{ color: "", size: "", material: "", price: "", stock: "", sku: "" }])
+  const [variants, setVariants] = useState([{ size: "", material: "", price: "", stock: "", sku: "" }])
   const [isLoading, setIsLoading] = useState(false)
   const [categories, setCategories] = useState<Category[]>([])
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([])
@@ -54,8 +54,7 @@ export default function NewProductPage() {
     cost: "",
     quantity: "",
     material: "",
-    color: "",
-    brand: "",
+    brand: "Revive Furniture",
     status: "active",
     track_quantity: true,
     continue_selling: false,
@@ -162,7 +161,7 @@ export default function NewProductPage() {
   }
 
   const addVariant = () => {
-    setVariants((prev) => [...prev, { color: "", size: "", material: "", price: "", stock: "", sku: "" }])
+    setVariants((prev) => [...prev, { size: "", material: "", price: "", stock: "", sku: "" }])
   }
 
   const removeVariant = (index: number) => {
@@ -232,8 +231,9 @@ export default function NewProductPage() {
         cost: productData.cost ? Number.parseFloat(productData.cost) : null,
         stock_quantity: Number.parseInt(productData.quantity) || 0,
         room_type_id: productData.room_type_id ? Number.parseInt(productData.room_type_id) : null,
+        brand: "Revive Furniture",
         images,
-        variants: variants.filter((v) => v.color || v.size || v.material),
+        variants: variants.filter((v) => v.size || v.material),
       })
 
       console.log("[v0] Create product response:", response)
@@ -427,27 +427,14 @@ export default function NewProductPage() {
                     />
                   </div>
                   <div>
-                    <Label htmlFor="color" className="font-poppins">
-                      Color
-                    </Label>
-                    <Input
-                      id="color"
-                      value={productData.color}
-                      onChange={(e) => handleInputChange("color", e.target.value)}
-                      placeholder="e.g., Brown, Black"
-                      className="font-poppins"
-                    />
-                  </div>
-                  <div>
                     <Label htmlFor="brand" className="font-poppins">
                       Brand
                     </Label>
                     <Input
                       id="brand"
-                      value={productData.brand}
-                      onChange={(e) => handleInputChange("brand", e.target.value)}
-                      placeholder="Brand name"
-                      className="font-poppins"
+                      value="Revive Furniture"
+                      readOnly
+                      className="font-poppins bg-gray-50 text-gray-700"
                     />
                   </div>
                 </div>
@@ -567,15 +554,6 @@ export default function NewProductPage() {
                     </div>
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                       <div>
-                        <Label className="font-poppins">Color</Label>
-                        <Input
-                          value={variant.color}
-                          onChange={(e) => updateVariant(index, "color", e.target.value)}
-                          placeholder="e.g., Red"
-                          className="font-poppins"
-                        />
-                      </div>
-                      <div>
                         <Label className="font-poppins">Size</Label>
                         <Input
                           value={variant.size}
@@ -638,8 +616,7 @@ export default function NewProductPage() {
               description={productData.description}
               sku={productData.sku}
               material={productData.material}
-              color={productData.color}
-              brand={productData.brand}
+              brand="Revive Furniture"
               categoryName={categories.find((c) => c.id === productData.category_id)?.name}
               categorySlug={categories.find((c) => c.id === productData.category_id)?.slug}
               images={images}

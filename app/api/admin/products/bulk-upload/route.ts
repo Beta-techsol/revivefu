@@ -23,8 +23,7 @@ interface ProductData {
   is_latest: boolean
   room_type: string | null
   material: string | null
-  color: string | null
-  brand: string | null
+  brand: string
   weight: number | null
   tags: string[]
 }
@@ -106,8 +105,7 @@ export async function POST(request: NextRequest) {
           is_latest: productData.is_latest !== false,
           room_type: productData.room_type || null,
           material: productData.material || null,
-          color: productData.color || null,
-          brand: productData.brand || null,
+          brand: "Revive Furniture",
           weight: productData.weight ? Number.parseFloat(productData.weight.toString()) : null,
           tags: Array.isArray(productData.tags) ? productData.tags : [],
         }
@@ -129,7 +127,7 @@ export async function POST(request: NextRequest) {
             name, description, short_description, sku, price, compare_price,
             category_id, stock_quantity, images, status,
             is_featured, is_trending, is_best_seller, is_hot_selling, is_deal_of_day, is_latest,
-            material, color, brand, weight, tags,
+            material, brand, weight, tags,
             slug, seo_source, meta_title, meta_description, focus_keyword,
             robots_index, robots_follow
           ) VALUES (
@@ -150,8 +148,7 @@ export async function POST(request: NextRequest) {
             ${product.is_deal_of_day},
             ${product.is_latest},
             ${product.material},
-            ${product.color},
-            ${product.brand},
+            ${"Revive Furniture"},
             ${product.weight},
             ${JSON.stringify(product.tags)},
             ${slug},

@@ -20,11 +20,18 @@ import { TestimonialsSection } from "@/components/testimonials-section"
 import { FaqSection } from "@/components/faq-section"
 import { InstagramFollow } from "@/components/instagram-follow"
 {/*import { CuratedPicksSection } from "@/components/curated-picks-section"*/}
+import type { Metadata } from "next"
 import { FurnitureShowcaseFooter } from "@/components/furniture-showcase-footer"
+
+export const metadata: Metadata = {
+  alternates: {
+    canonical: "/",
+  },
+}
 
 export default function Home() {
   return (
-    <main className="min-h-screen">
+    <div className="min-h-screen">
       <HeroCarousel />
       <FeaturesSection />
       <FurnitureCategoriesGrid />
@@ -48,6 +55,6 @@ export default function Home() {
        <FaqSection />
       <ArticlesBlogs />
       <FurnitureShowcaseFooter/>
-    </main>
+    </div>
   )
 }

@@ -20,19 +20,22 @@ export function generatePageMetadata(
   const description = customMeta?.description || pageConfig.description
   const keywords = customMeta?.keywords || pageConfig.keywords
   const image = customMeta?.image || "/google.jpg"
+  const cleanBase = seoConfig.baseUrl.replace(/\/$/, "")
+  const pagePath = page === "home" || !page ? "/" : `/${String(page).replace(/^\/+/, "")}`
+  const pageUrl = pagePath === "/" ? cleanBase : `${cleanBase}${pagePath}`
 
   return {
     title,
     description: generateMetaDescription(description),
     keywords: generateKeywordString(keywords),
-    metadataBase: new URL(seoConfig.baseUrl),
+    metadataBase: new URL(cleanBase),
     alternates: {
-      canonical: seoConfig.baseUrl,
+      canonical: pageUrl,
     },
     openGraph: {
       title,
       description: generateMetaDescription(description),
-      url: seoConfig.baseUrl,
+      url: pageUrl,
       siteName: seoConfig.siteName,
       images: [
         {

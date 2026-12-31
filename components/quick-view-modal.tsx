@@ -14,8 +14,9 @@ interface Product {
   originalPrice?: number
   image: string
   hoverImage?: string
-  description: string
+  description?: string
   rating?: number
+  reviews?: number
   average_rating?: number
   review_count?: number
   isOnSale?: boolean
@@ -330,66 +331,6 @@ export function QuickViewModal({ product, isOpen, onClose }: QuickViewModalProps
                 <div>
                   <h3 className="font-semibold text-gray-900 mb-2">Description</h3>
                   <p className="text-gray-600 leading-relaxed">{product.description}</p>
-                </div>
-
-                {/* Product Features */}
-                <div>
-                  <h3 className="font-semibold text-gray-900 mb-3">Key Features</h3>
-                  <ul className="space-y-2 text-sm text-gray-600">
-                    <li className="flex items-center space-x-2">
-                      <div className="w-1.5 h-1.5 bg-[#C53D39] rounded-full"></div>
-                      <span>Premium quality materials</span>
-                    </li>
-                    <li className="flex items-center space-x-2">
-                      <div className="w-1.5 h-1.5 bg-[#C53D39] rounded-full"></div>
-                      <span>Modern ergonomic design</span>
-                    </li>
-                    <li className="flex items-center space-x-2">
-                      <div className="w-1.5 h-1.5 bg-[#C53D39] rounded-full"></div>
-                      <span>Easy assembly included</span>
-                    </li>
-                    <li className="flex items-center space-x-2">
-                      <div className="w-1.5 h-1.5 bg-[#C53D39] rounded-full"></div>
-                      <span>2-year warranty</span>
-                    </li>
-                  </ul>
-                </div>
-
-                {/* Specifications */}
-                <div>
-                  <h3 className="font-semibold text-gray-900 mb-3">Specifications</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-                    <div>
-                      <span className="text-gray-500">Material:</span>
-                      <span className="ml-2 text-gray-900">Premium Wood</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-500">Dimensions:</span>
-                      <span className="ml-2 text-gray-900">120x80x75 cm</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-500">Weight:</span>
-                      <span className="ml-2 text-gray-900">25 kg</span>
-                    </div>
-                    <div>
-                      <span className="text-gray-500">Color:</span>
-                      <span className="ml-2 text-gray-900">Natural Oak</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Color Options */}
-                <div>
-                  <h3 className="font-semibold text-gray-900 mb-3">Available Colors</h3>
-                  <div className="flex space-x-2">
-                    {["#8B4513", "#D2691E", "#F5DEB3", "#696969"].map((color) => (
-                      <button
-                        key={color}
-                        className="w-8 h-8 rounded-full border-2 border-gray-300 hover:border-[#C53D39] transition-colors duration-300"
-                        style={{ backgroundColor: color }}
-                      />
-                    ))}
-                  </div>
                 </div>
 
                 {/* Action Buttons */}

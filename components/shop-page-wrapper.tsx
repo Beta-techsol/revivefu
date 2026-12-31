@@ -1,26 +1,10 @@
 "use client"
 
-import { Suspense, useEffect } from "react"
-import { useRouter, useSearchParams } from "next/navigation"
+import { Suspense } from "react"
 import ShopPage from "@/app/shop/page"
 
 interface ShopPageWrapperProps {
   initialSearch?: string
-}
-
-function ShopPageWrapperContent({ initialSearch }: ShopPageWrapperProps) {
-  const router = useRouter()
-  const searchParams = useSearchParams()
-
-  useEffect(() => {
-    if (initialSearch && !searchParams.get("search")) {
-      const params = new URLSearchParams(searchParams.toString())
-      params.set("search", initialSearch)
-      router.replace(`/shop?${params.toString()}`, { scroll: false })
-    }
-  }, [initialSearch, searchParams, router])
-
-  return <ShopPage />
 }
 
 export default function ShopPageWrapper({ initialSearch }: ShopPageWrapperProps) {
@@ -32,7 +16,7 @@ export default function ShopPageWrapper({ initialSearch }: ShopPageWrapperProps)
         </div>
       }
     >
-      <ShopPageWrapperContent initialSearch={initialSearch} />
+      <ShopPage initialSearch={initialSearch} />
     </Suspense>
   )
 }

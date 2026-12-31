@@ -67,7 +67,6 @@ export async function GET(request: NextRequest) {
         p.images,
         p.tags,
         p.material,
-        p.color,
         p.brand,
         p.average_rating::numeric as average_rating,
         p.review_count,
@@ -115,7 +114,6 @@ export async function GET(request: NextRequest) {
           p.images,
           p.tags,
           p.material,
-          p.color,
           p.brand,
           p.average_rating::numeric as average_rating,
           p.review_count,
@@ -153,6 +151,7 @@ export async function GET(request: NextRequest) {
         images: product.images || "[]",
         tags: product.tags || "[]",
         room_type: product.room_type_name,
+        brand: "Revive Furniture",
         category_name: product.category_name || "",
       }))
 
@@ -188,6 +187,7 @@ export async function GET(request: NextRequest) {
       images: product.images || "[]",
       tags: product.tags || "[]",
       room_type: product.room_type_name,
+      brand: "Revive Furniture",
       category_name: product.category_name || "",
     }))
 

@@ -324,3 +324,148 @@ export async function fetchGscProductData(productUrl: string): Promise<GscPageMe
     }
   }
 }
+
+export interface GscPagePeriodMetrics {
+  page: string
+  clicks: number
+  impressions: number
+  ctr: number
+  position: number
+}
+
+export interface GscPeriodSummary {
+  startDate: string
+  endDate: string
+  clicks: number
+  impressions: number
+  ctr: number
+  position: number | null
+  pages: GscPagePeriodMetrics[]
+  queries: GscQueryRow[]
+}
+
+export interface GscPerformanceReport {
+  available: boolean
+  reason?: string
+  siteUrl: string
+  fetchedAt: string
+  last28d: GscPeriodSummary | null
+  prev28d: GscPeriodSummary | null
+  last90d: GscPeriodSummary | null
+}
+
+function summarizeGscPeriod(
+  startDate: string,
+  endDate: string,
+  pageRowsRaw: any[],
+  queryRowsRaw: any[],
+): GscPeriodSummary {
+  const pages: GscPagePeriodMetrics[] = (Array.isArray(pageRowsRaw) ? pageRowsRaw : []).map((r: any) => ({
+    page: String(r.keys?.[0] || ""),
+    clicks: Number(r.clicks) || 0,
+    impressions: Number(r.impressions) || 0,
+    ctr: Number(((Number(r.ctr) || 0) * 100).toFixed(2)),
+    position: Number((Number(r.position) || 0).toFixed(1)),
+  }))
+
+  const queries: GscQueryRow[] = (Array.isArray(queryRowsRaw) ? queryRowsRaw : []).map((r: any) => ({
+    query: String(r.keys?.[0] || ""),
+    clicks: Number(r.clicks) || 0,
+    impressions: Number(r.impressions) || 0,
+    ctr: Number(((Number(r.ctr) || 0) * 100).toFixed(2)),
+    position: Number((Number(r.position) || 0).toFixed(1)),
+  }))
+
+  let clicks = 0
+  let impressions = 0
+  let weightedPos = 0
+  for (const p of pages) {
+    clicks += p.clicks
+    impressions += p.impressions
+    weightedPos += p.position * Math.max(p.impressions, 1)
+  }
+
+  return {
+    startDate,
+    endDate,
+    clicks,
+    impressions,
+    ctr: impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0,
+    position: impressions > 0 ? Number((weightedPos / impressions).toFixed(1)) : null,
+    pages,
+    queries,
+  }
+}
+
+/**
+ * Fetches site-wide GSC performance across Last 28d, Previous 28d, and Last 90d
+ * using parallel queries. Never fabricates metrics when disconnected.
+ */
+export async function fetchGscPerformanceReport(): Promise<GscPerformanceReport> {
+  const fetchedAt = new Date().toISOString()
+  const siteUrl = await getConfiguredGscSiteUrl()
+  const tokenRes = await getValidGoogleAccessToken("gsc")
+  if (!tokenRes.accessToken) {
+    return {
+      available: false,
+      reason: tokenRes.error || "Google Search Console is not connected yet. Connect it in Integrations & Config to unlock real ranking comparisons.",
+      siteUrl,
+      fetchedAt,
+      last28d: null,
+      prev28d: null,
+      last90d: null,
+    }
+  }
+
+  const dayMs = 24 * 60 * 60 * 1000
+  const endObj = new Date(Date.now() - 2 * dayMs) // GSC lags ~2 days
+  const last28Start = new Date(endObj.getTime() - 27 * dayMs)
+  const prev28End = new Date(last28Start.getTime() - dayMs)
+  const prev28Start = new Date(prev28End.getTime() - 27 * dayMs)
+  const last90Start = new Date(endObj.getTime() - 89 * dayMs)
+
+  const ranges = {
+    last28d: { startDate: formatDate(last28Start), endDate: formatDate(endObj) },
+    prev28d: { startDate: formatDate(prev28Start), endDate: formatDate(prev28End) },
+    last90d: { startDate: formatDate(last90Start), endDate: formatDate(endObj) },
+  }
+
+  const tokenHolder = { accessToken: tokenRes.accessToken }
+
+  try {
+    const [p28, q28, pPrev28, qPrev28, p90, q90] = await Promise.all([
+      queryGscApi(tokenHolder, siteUrl, { ...ranges.last28d, dimensions: ["page"], rowLimit: 250 }),
+      queryGscApi(tokenHolder, siteUrl, { ...ranges.last28d, dimensions: ["query"], rowLimit: 100 }),
+      queryGscApi(tokenHolder, siteUrl, { ...ranges.prev28d, dimensions: ["page"], rowLimit: 250 }),
+      queryGscApi(tokenHolder, siteUrl, { ...ranges.prev28d, dimensions: ["query"], rowLimit: 100 }),
+      queryGscApi(tokenHolder, siteUrl, { ...ranges.last90d, dimensions: ["page"], rowLimit: 250 }),
+      queryGscApi(tokenHolder, siteUrl, { ...ranges.last90d, dimensions: ["query"], rowLimit: 100 }),
+    ])
+
+    await recordIntegrationSuccess("gsc")
+
+    return {
+      available: true,
+      siteUrl,
+      fetchedAt,
+      last28d: summarizeGscPeriod(ranges.last28d.startDate, ranges.last28d.endDate, p28.rows, q28.rows),
+      prev28d: summarizeGscPeriod(ranges.prev28d.startDate, ranges.prev28d.endDate, pPrev28.rows, qPrev28.rows),
+      last90d: summarizeGscPeriod(ranges.last90d.startDate, ranges.last90d.endDate, p90.rows, q90.rows),
+    }
+  } catch (err) {
+    const msg = redactErrorMessage(err)
+    const statusCode = err instanceof GoogleApiError ? err.status : undefined
+    const oauthErrorCode = err instanceof GoogleApiError ? err.oauthErrorCode : null
+    const classified = await recordIntegrationError("gsc", msg, { statusCode, oauthErrorCode })
+    return {
+      available: false,
+      reason: `Google Search Console request failed: ${classified.message}`,
+      siteUrl,
+      fetchedAt,
+      last28d: null,
+      prev28d: null,
+      last90d: null,
+    }
+  }
+}
+

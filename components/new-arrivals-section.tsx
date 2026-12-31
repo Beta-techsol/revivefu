@@ -71,8 +71,7 @@ export function NewArrivalsSection() {
       description: product.description || product.short_description,
       category: product.category,
       material: product.material,
-      color: product.color,
-      brand: product.brand,
+      brand: "Revive Furniture",
       inStock: product.in_stock !== false && (product.stock_quantity || 0) > 0,
       isOnSale:
         (product.original_price && product.original_price > product.price) ||

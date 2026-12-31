@@ -1,5 +1,6 @@
 import crypto from "crypto"
 import { sql } from "@/lib/db"
+import { ensureProductCatalogStandards } from "@/lib/product-catalog-standards"
 import type {
   CategorySeoRunRecord,
   DailyRunRecord,
@@ -830,6 +831,7 @@ export async function ensureSeoSchema(): Promise<void> {
           await widenCharacterVaryingColumnsToText("category_seo_history", ["ai_model", "admin_id", "admin_email"])
         }
       }
+      await ensureProductCatalogStandards()
     })().catch((err) => {
       globalForSeo.__reviveSeoSchemaReady = undefined
       throw err

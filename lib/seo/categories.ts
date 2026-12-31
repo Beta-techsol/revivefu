@@ -170,7 +170,6 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
         p.continue_selling,
         p.dimensions,
         p.material,
-        p.color,
         p.brand,
         p.images,
         p.tags,
@@ -316,9 +315,8 @@ export async function getEligibleTargetProducts(customSettings?: SeoSettings): P
       categorySlug: primaryOfficeCat?.slug || row.primary_category_slug || row.category_slug || null,
       allCategories: rowCategories,
       roomType: row.room_type_name || row.room_type || null,
-      brand: row.brand || "Revive Furniture",
+      brand: "Revive Furniture",
       material: row.material || null,
-      color: row.color || null,
       dimensions: row.dimensions || null,
       stockQuantity: Number.parseInt(String(row.stock_quantity ?? 0), 10) || 0,
       continueSelling: Boolean(row.continue_selling),
@@ -406,7 +404,7 @@ export async function fetchCategorySeoSnapshots(): Promise<CategorySeoSnapshot[]
 
     if (hasDatabaseUrl) {
       const prods = await sql`
-        SELECT DISTINCT p.id::text as id, p.name, p.slug, p.price::numeric as price, p.material, p.color
+        SELECT DISTINCT p.id::text as id, p.name, p.slug, p.price::numeric as price, p.material
         FROM products p
         LEFT JOIN product_categories pc ON pc.product_id = p.id
         WHERE p.status = 'active' AND (p.category_id::text = ${catId} OR pc.category_id::text = ${catId})
@@ -450,7 +448,6 @@ export async function fetchCategorySeoSnapshots(): Promise<CategorySeoSnapshot[]
         slug: String(p.slug || ""),
         price: Number.parseFloat(String(p.price || 0)) || 0,
         material: p.material || null,
-        color: p.color || null,
       })),
       categoryUrl: `${baseUrl}/category/${c.slug}`,
       seoSource: resolved.seoSource,

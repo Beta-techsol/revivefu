@@ -48,7 +48,6 @@ interface Product {
   track_quantity: boolean
   continue_selling: boolean
   material: string
-  color: string
   brand: string
   status: string
   images: string[]
@@ -71,7 +70,7 @@ export default function EditProductPage() {
   const productId = params.id as string
 
   const [images, setImages] = useState<string[]>([])
-  const [variants, setVariants] = useState([{ color: "", size: "", material: "", price: "", stock: "", sku: "" }])
+  const [variants, setVariants] = useState([{ size: "", material: "", price: "", stock: "", sku: "" }])
   const [isLoading, setIsLoading] = useState(false)
   const [categories, setCategories] = useState<Category[]>([])
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([])
@@ -89,8 +88,7 @@ export default function EditProductPage() {
     cost: "",
     quantity: "",
     material: "",
-    color: "",
-    brand: "",
+    brand: "Revive Furniture",
     status: "active",
     track_quantity: true,
     continue_selling: false,
@@ -187,8 +185,7 @@ export default function EditProductPage() {
           cost: product.cost?.toString() || "",
           quantity: product.stock_quantity !== undefined && product.stock_quantity !== null ? String(product.stock_quantity) : "0",
           material: product.material || "",
-          color: product.color || "",
-          brand: product.brand || "",
+          brand: "Revive Furniture",
           status: product.status || "active",
           track_quantity: product.track_quantity || false,
           continue_selling: product.continue_selling || false,
@@ -232,7 +229,6 @@ export default function EditProductPage() {
         if (product.variants && product.variants.length > 0) {
           setVariants(
             product.variants.map((v: any) => ({
-              color: v.color || "",
               size: v.size || "",
               material: v.material || "",
               price: v.price?.toString() || "",
@@ -281,7 +277,7 @@ export default function EditProductPage() {
   }
 
   const addVariant = () => {
-    setVariants((prev) => [...prev, { color: "", size: "", material: "", price: "", stock: "", sku: "" }])
+    setVariants((prev) => [...prev, { size: "", material: "", price: "", stock: "", sku: "" }])
   }
 
   const removeVariant = (index: number) => {
@@ -351,8 +347,9 @@ export default function EditProductPage() {
         cost: productData.cost ? Number.parseFloat(productData.cost) : null,
         stock_quantity: Math.max(0, Number.parseInt(productData.quantity, 10) || 0),
         room_type_id: productData.room_type_id ? Number.parseInt(productData.room_type_id) : null,
+        brand: "Revive Furniture",
         images,
-        variants: variants.filter((v) => v.color || v.size || v.material),
+        variants: variants.filter((v) => v.size || v.material),
       })
 
       if (response.error) {
@@ -550,27 +547,14 @@ export default function EditProductPage() {
                     />
                   </div>
                   <div>
-                    <Label htmlFor="color" className="font-poppins">
-                      Color
-                    </Label>
-                    <Input
-                      id="color"
-                      value={productData.color}
-                      onChange={(e) => handleInputChange("color", e.target.value)}
-                      placeholder="e.g., Brown, Black"
-                      className="font-poppins"
-                    />
-                  </div>
-                  <div>
                     <Label htmlFor="brand" className="font-poppins">
                       Brand
                     </Label>
                     <Input
                       id="brand"
-                      value={productData.brand}
-                      onChange={(e) => handleInputChange("brand", e.target.value)}
-                      placeholder="Brand name"
-                      className="font-poppins"
+                      value="Revive Furniture"
+                      readOnly
+                      className="font-poppins bg-gray-50 text-gray-700"
                     />
                   </div>
                 </div>
@@ -690,15 +674,6 @@ export default function EditProductPage() {
                     </div>
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                       <div>
-                        <Label className="font-poppins">Color</Label>
-                        <Input
-                          value={variant.color}
-                          onChange={(e) => updateVariant(index, "color", e.target.value)}
-                          placeholder="e.g., Red"
-                          className="font-poppins"
-                        />
-                      </div>
-                      <div>
                         <Label className="font-poppins">Size</Label>
                         <Input
                           value={variant.size}
@@ -761,8 +736,7 @@ export default function EditProductPage() {
               description={productData.description}
               sku={productData.sku}
               material={productData.material}
-              color={productData.color}
-              brand={productData.brand}
+              brand="Revive Furniture"
               categoryName={categories.find((c) => c.id === productData.category_id)?.name}
               categorySlug={categories.find((c) => c.id === productData.category_id)?.slug}
               images={images}

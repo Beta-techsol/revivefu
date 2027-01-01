@@ -674,10 +674,10 @@ export function Header() {
             <ChevronRight className="w-4 h-4" />
           </div>
           <ul className="absolute left-full top-0 w-48 bg-white shadow-lg rounded-lg opacity-0 invisible group-hover/item:opacity-100 group-hover/item:visible transition-all duration-300 z-50">
-            <li><Link href="/shop?categories=Executive%20Chairs" className="block px-4 py-2 hover:bg-gray-100">Executive Chairs</Link></li>
-            <li><Link href="/shop?categories=Staff%20Chairs" className="block px-4 py-2 hover:bg-gray-100">Staff Chairs</Link></li>
-            <li><Link href="/shop?categories=Visitor%20Chairs" className="block px-4 py-2 hover:bg-gray-100">Visitor Chairs</Link></li>
-            <li><Link href="/shop?categories=Manager%20Chairs" className="block px-4 py-2 hover:bg-gray-100">Manager Chairs</Link></li>
+            <li><Link href="/category/executive-chairs" className="block px-4 py-2 hover:bg-gray-100">Executive Chairs</Link></li>
+            <li><Link href="/category/staff-chairs" className="block px-4 py-2 hover:bg-gray-100">Staff Chairs</Link></li>
+            <li><Link href="/category/visitor-chairs" className="block px-4 py-2 hover:bg-gray-100">Visitor Chairs</Link></li>
+            <li><Link href="/category/manager-chairs" className="block px-4 py-2 hover:bg-gray-100">Manager Chairs</Link></li>
             <li><Link href="/shop?search=Revolving%20Chairs" className="block px-4 py-2 hover:bg-gray-100">Revolving Chairs</Link></li>
           </ul>
         </li>
@@ -689,12 +689,12 @@ export function Header() {
             <ChevronRight className="w-4 h-4" />
           </div>
           <ul className="absolute left-full top-0 w-56 bg-white shadow-lg rounded-lg opacity-0 invisible group-hover/item:opacity-100 group-hover/item:visible transition-all duration-300 z-50">
-            <li><Link href="/shop?categories=Executive%20Tables" className="block px-4 py-2 hover:bg-gray-100">Executive Tables</Link></li>
-            <li><Link href="/shop?categories=Manager%20Tables" className="block px-4 py-2 hover:bg-gray-100">Manager Tables</Link></li>
-            <li><Link href="/shop?categories=Staff%20Table" className="block px-4 py-2 hover:bg-gray-100">Staff Tables</Link></li>
-            <li><Link href="/shop?categories=WorkStations" className="block px-4 py-2 hover:bg-gray-100">WorkStations</Link></li>
-            <li><Link href="/shop?categories=Meeting%20Tables" className="block px-4 py-2 hover:bg-gray-100">Meeting Tables</Link></li>
-            <li><Link href="/shop?categories=Reception%20Desk" className="block px-4 py-2 hover:bg-gray-100">Reception Desk</Link></li>
+            <li><Link href="/category/executive-tables" className="block px-4 py-2 hover:bg-gray-100">Executive Tables</Link></li>
+            <li><Link href="/category/manager-tables" className="block px-4 py-2 hover:bg-gray-100">Manager Tables</Link></li>
+            <li><Link href="/category/staff-table" className="block px-4 py-2 hover:bg-gray-100">Staff Tables</Link></li>
+            <li><Link href="/category/workstations" className="block px-4 py-2 hover:bg-gray-100">WorkStations</Link></li>
+            <li><Link href="/category/meeting-tables" className="block px-4 py-2 hover:bg-gray-100">Meeting Tables</Link></li>
+            <li><Link href="/category/reception-desk" className="block px-4 py-2 hover:bg-gray-100">Reception Desk</Link></li>
             <li><Link href="/shop?search=confere" className="block px-4 py-2 hover:bg-gray-100">Conference Tables</Link></li>
           </ul>
         </li>
@@ -706,14 +706,14 @@ export function Header() {
             <ChevronRight className="w-4 h-4" />
           </div>
           <ul className="absolute left-full top-0 w-48 bg-white shadow-lg rounded-lg opacity-0 invisible group-hover/item:opacity-100 group-hover/item:visible transition-all duration-300 z-50">
-            <li><Link href="/shop?categories=Drawer%20Pedestals" className="block px-4 py-2 hover:bg-gray-100">Drawer Pedestals</Link></li>
-            <li><Link href="/shop?categories=Filing%20Cabinets" className="block px-4 py-2 hover:bg-gray-100">Filing Cabinets</Link></li>
+            <li><Link href="/category/drawer-pedestals" className="block px-4 py-2 hover:bg-gray-100">Drawer Pedestals</Link></li>
+            <li><Link href="/category/filing-cabinets" className="block px-4 py-2 hover:bg-gray-100">Filing Cabinets</Link></li>
           </ul>
         </li>
 
         {/* Flat links */}
-        <li><Link href="/shop?categories=Office%20Sofa" className="block px-4 py-2 text-gray-700 hover:bg-gray-100 rounded-md">Office Sofa & Stools</Link></li>
-        <li><Link href="/shop?categories=Office%20Decor" className="block px-4 py-2 text-gray-700 hover:bg-gray-100 rounded-md">Office Decor</Link></li>
+        <li><Link href="/category/office-sofa" className="block px-4 py-2 text-gray-700 hover:bg-gray-100 rounded-md">Office Sofa & Stools</Link></li>
+        <li><Link href="/category/office-decor" className="block px-4 py-2 text-gray-700 hover:bg-gray-100 rounded-md">Office Decor</Link></li>
       </ul>
     </div>
   </div>
@@ -726,13 +726,13 @@ export function Header() {
     </button>
     <div className="absolute left-0 mt-2 w-56 bg-white shadow-lg rounded-lg opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 z-50">
       <ul className="flex flex-col p-2 space-y-2">
-        <li><Link href="/shop?categories=Beds" className="block px-4 py-2 hover:bg-gray-100">Beds</Link></li>
+        <li><Link href="/category/beds" className="block px-4 py-2 hover:bg-gray-100">Beds</Link></li>
         <li><Link href="/shop?search=dining%20set" className="block px-4 py-2 hover:bg-gray-100">Dining Sets</Link></li>
-        <li><Link href="/shop?categories=Casual%20Chairs" className="block px-4 py-2 hover:bg-gray-100">Casual Chairs</Link></li>
-        <li><Link href="/shop?categories=Sofas" className="block px-4 py-2 hover:bg-gray-100">Sofas</Link></li>
-        <li><Link href="/shop?categories=Center%20Tables" className="block px-4 py-2 hover:bg-gray-100">Center Tables</Link></li>
-        <li><Link href="/shop?categories=Nesting+Tables%2CDinning+Chairs" className="block px-4 py-2 hover:bg-gray-100">Dining Chairs</Link></li>
-        <li><Link href="/shop?categories=Barstools" className="block px-4 py-2 hover:bg-gray-100">Barstools</Link></li>
+        <li><Link href="/category/casual-chairs" className="block px-4 py-2 hover:bg-gray-100">Casual Chairs</Link></li>
+        <li><Link href="/category/sofas" className="block px-4 py-2 hover:bg-gray-100">Sofas</Link></li>
+        <li><Link href="/category/center-tables" className="block px-4 py-2 hover:bg-gray-100">Center Tables</Link></li>
+        <li><Link href="/category/dinning-chairs" className="block px-4 py-2 hover:bg-gray-100">Dining Chairs</Link></li>
+        <li><Link href="/category/barstools" className="block px-4 py-2 hover:bg-gray-100">Barstools</Link></li>
       </ul>
     </div>
   </div>
@@ -745,7 +745,7 @@ export function Header() {
     </button>
     <div className="absolute left-0 mt-2 w-56 bg-white shadow-lg rounded-lg opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 z-50">
       <ul className="flex flex-col p-2 space-y-2">
-        <li><Link href="/shop?categories=Gaming%20Chairs" className="block px-4 py-2 hover:bg-gray-100">Gaming Chairs</Link></li>
+        <li><Link href="/category/gaming-chairs" className="block px-4 py-2 hover:bg-gray-100">Gaming Chairs</Link></li>
       </ul>
     </div>
   </div>
@@ -758,7 +758,7 @@ export function Header() {
     </button>
     <div className="absolute left-0 mt-2 w-56 bg-white shadow-lg rounded-lg opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 z-50">
       <ul className="flex flex-col p-2 space-y-2">
-        <li><Link href="/shop?categories=%20Computer%20%7C%20Study%20Table" className="block px-4 py-2 hover:bg-gray-100">Computer / Study Table</Link></li>
+        <li><Link href="/category/computer-study-table" className="block px-4 py-2 hover:bg-gray-100">Computer / Study Table</Link></li>
         <li><Link href="/shop?search=Study%20Chair" className="block px-4 py-2 hover:bg-gray-100">Computer / Study Chair</Link></li>
         
       </ul>
@@ -1044,10 +1044,10 @@ export function Header() {
           Office Chairs
         </summary>
         <ul className="pl-4 mt-1 space-y-1">
-          <li><Link href="/shop?categories=Executive%20Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Executive Chairs</Link></li>
-          <li><Link href="/shop?categories=Staff%20Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Staff Chairs</Link></li>
-          <li><Link href="/shop?categories=Visitor%20Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Visitor Chairs</Link></li>
-          <li><Link href="/shop?categories=Manager%20Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Manager Chairs</Link></li>
+          <li><Link href="/category/executive-chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Executive Chairs</Link></li>
+          <li><Link href="/category/staff-chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Staff Chairs</Link></li>
+          <li><Link href="/category/visitor-chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Visitor Chairs</Link></li>
+          <li><Link href="/category/manager-chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Manager Chairs</Link></li>
           <li><Link href="/shop?search=Revolving%20Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Revolving Chairs</Link></li>
         </ul>
       </details>
@@ -1058,12 +1058,12 @@ export function Header() {
           Office Tables
         </summary>
         <ul className="pl-4 mt-1 space-y-1">
-          <li><Link href="/shop?categories=Executive%20Tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Executive Tables</Link></li>
-          <li><Link href="/shop?categories=Manager%20Tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Manager Tables</Link></li>
-          <li><Link href="/shop?categories=Staff%20Table" onClick={() => setShowMobileMenu(false)} className="block py-1">Staff Tables</Link></li>
-          <li><Link href="/shop?categories=WorkStations" onClick={() => setShowMobileMenu(false)} className="block py-1">WorkStations</Link></li>
-          <li><Link href="/shop?categories=Meeting%20Tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Meeting Tables</Link></li>
-          <li><Link href="/shop?categories=Reception%20Desk" onClick={() => setShowMobileMenu(false)} className="block py-1">Reception Desk</Link></li>
+          <li><Link href="/category/executive-tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Executive Tables</Link></li>
+          <li><Link href="/category/manager-tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Manager Tables</Link></li>
+          <li><Link href="/category/staff-table" onClick={() => setShowMobileMenu(false)} className="block py-1">Staff Tables</Link></li>
+          <li><Link href="/category/workstations" onClick={() => setShowMobileMenu(false)} className="block py-1">WorkStations</Link></li>
+          <li><Link href="/category/meeting-tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Meeting Tables</Link></li>
+          <li><Link href="/category/reception-desk" onClick={() => setShowMobileMenu(false)} className="block py-1">Reception Desk</Link></li>
           <li><Link href="/shop?search=confere" onClick={() => setShowMobileMenu(false)} className="block py-1">Conference Tables</Link></li>
         </ul>
       </details>
@@ -1074,14 +1074,14 @@ export function Header() {
           Storage
         </summary>
         <ul className="pl-4 mt-1 space-y-1">
-          <li><Link href="/shop?categories=Drawer%20Pedestals" onClick={() => setShowMobileMenu(false)} className="block py-1">Drawer Pedestals</Link></li>
-          <li><Link href="/shop?categories=Filing%20Cabinets" onClick={() => setShowMobileMenu(false)} className="block py-1">Filing Cabinets</Link></li>
+          <li><Link href="/category/drawer-pedestals" onClick={() => setShowMobileMenu(false)} className="block py-1">Drawer Pedestals</Link></li>
+          <li><Link href="/category/filing-cabinets" onClick={() => setShowMobileMenu(false)} className="block py-1">Filing Cabinets</Link></li>
         </ul>
       </details>
 
       {/* Flat links */}
-      <li><Link href="/shop?categories=Office%20Sofa" onClick={() => setShowMobileMenu(false)} className="block py-1">Office Sofa & Stools</Link></li>
-      <li><Link href="/shop?categories=Office%20Decor" onClick={() => setShowMobileMenu(false)} className="block py-1">Office Decor</Link></li>
+      <li><Link href="/category/office-sofa" onClick={() => setShowMobileMenu(false)} className="block py-1">Office Sofa & Stools</Link></li>
+      <li><Link href="/category/office-decor" onClick={() => setShowMobileMenu(false)} className="block py-1">Office Decor</Link></li>
     </ul>
   </details>
 
@@ -1091,13 +1091,13 @@ export function Header() {
       Home Furniture
     </summary>
     <ul className="pl-4 mt-2 space-y-1">
-      <li><Link href="/shop?categories=Beds" onClick={() => setShowMobileMenu(false)} className="block py-1">Beds</Link></li>
+      <li><Link href="/category/beds" onClick={() => setShowMobileMenu(false)} className="block py-1">Beds</Link></li>
       <li><Link href="/shop?search=dining%20set" onClick={() => setShowMobileMenu(false)} className="block py-1">Dining Sets</Link></li>
-      <li><Link href="/shop?categories=Casual%20Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Casual Chairs</Link></li>
-      <li><Link href="/shop?categories=Sofas" onClick={() => setShowMobileMenu(false)} className="block py-1">Sofas</Link></li>
-      <li><Link href="/shop?categories=Center%20Tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Center Tables</Link></li>
-      <li><Link href="/shop?categories=Nesting+Tables%2CDinning+Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Dining Chairs</Link></li>
-      <li><Link href="/shop?categories=Barstools" onClick={() => setShowMobileMenu(false)} className="block py-1">Barstools</Link></li>
+      <li><Link href="/category/casual-chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Casual Chairs</Link></li>
+      <li><Link href="/category/sofas" onClick={() => setShowMobileMenu(false)} className="block py-1">Sofas</Link></li>
+      <li><Link href="/category/center-tables" onClick={() => setShowMobileMenu(false)} className="block py-1">Center Tables</Link></li>
+      <li><Link href="/category/dinning-chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Dining Chairs</Link></li>
+      <li><Link href="/category/barstools" onClick={() => setShowMobileMenu(false)} className="block py-1">Barstools</Link></li>
     </ul>
   </details>
 
@@ -1107,7 +1107,7 @@ export function Header() {
       Gaming Furniture
     </summary>
     <ul className="pl-4 mt-2 space-y-1">
-      <li><Link href="/shop?categories=Gaming%20Chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Gaming Chairs</Link></li>
+      <li><Link href="/category/gaming-chairs" onClick={() => setShowMobileMenu(false)} className="block py-1">Gaming Chairs</Link></li>
     </ul>
   </details>
 
@@ -1117,7 +1117,7 @@ export function Header() {
       Study | Home Office
     </summary>
     <ul className="pl-4 mt-2 space-y-1">
-      <li><Link href="/shop?categories=%20Computer%20%7C%20Study%20Table" onClick={() => setShowMobileMenu(false)} className="block py-1">Computer / Study Table</Link></li>
+      <li><Link href="/category/computer-study-table" onClick={() => setShowMobileMenu(false)} className="block py-1">Computer / Study Table</Link></li>
       <li><Link href="/shop?search=Study%20Chair" onClick={() => setShowMobileMenu(false)} className="block py-1">Computer / Study Chair</Link></li>
     </ul>
   </details>

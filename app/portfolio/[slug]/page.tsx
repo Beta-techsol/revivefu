@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation"
 import type { Metadata } from "next"
 import { getProjectBySlug, getAllProjectSlugs } from "@/lib/portfolio-data"
-import { Breadcrumb } from "@/components/ui/breadcrumb"
+import { BreadcrumbComponent } from "@/components/ui/breadcrumb"
 import ProjectHero from "@/components/portfolio/project-hero"
 import ProjectOverview from "@/components/portfolio/project-overview"
 import ProjectGallery from "@/components/portfolio/project-gallery"
@@ -38,7 +38,7 @@ export async function generateMetadata({ params }: ProjectPageProps): Promise<Me
     openGraph: {
       title: project.title,
       description: project.subtitle,
-      images: [project.heroImage],
+      images: project.heroImages?.[0] ? [project.heroImages[0]] : [],
     },
   }
 }
@@ -60,7 +60,7 @@ export default function ProjectPage({ params }: ProjectPageProps) {
     <div className="min-h-screen bg-white">
       {/* Navigation */}
       <div className="container mx-auto px-4 pt-8">
-        <Breadcrumb items={breadcrumbItems} />
+        <BreadcrumbComponent items={breadcrumbItems} />
 
         <Link
           href="/portfolio"

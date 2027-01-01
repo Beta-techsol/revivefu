@@ -119,7 +119,7 @@ export function HeroCarousel() {
 
           <div className="space-y-2">
             <h2 className="text-sm font-dancing-script text-gray-600">{currentSlideData.subtitle}</h2>
-            <h1 className="text-2xl font-semibold text-gray-900 leading-snug">{currentSlideData.title}</h1>
+            <h2 className="text-2xl font-semibold text-gray-900 leading-snug">{currentSlideData.title}</h2>
             <p className="text-base text-gray-600 max-w-sm mx-auto">{currentSlideData.description}</p>
           </div>
 

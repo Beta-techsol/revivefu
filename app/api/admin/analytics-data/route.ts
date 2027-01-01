@@ -68,7 +68,7 @@ export async function GET(request: NextRequest) {
     // Process sales data
     const processedSalesData =
       salesData.length > 0
-        ? salesData.map((row) => ({
+        ? salesData.map((row: any) => ({
             name: row.name,
             sales: Number(row.sales) || 0,
             orders: Number(row.orders) || 0,
@@ -87,7 +87,7 @@ export async function GET(request: NextRequest) {
     const colors = ["#C53D39", "#F1BA69", "#8B5CF6", "#10B981"]
     const processedCategoryData =
       categoryData.length > 0
-        ? categoryData.map((row, index) => ({
+        ? categoryData.map((row: any, index: number) => ({
             name: row.name,
             value: Number(row.value) || 0,
             color: colors[index % colors.length],
@@ -102,7 +102,7 @@ export async function GET(request: NextRequest) {
     // Process top products
     const processedTopProducts =
       topProducts.length > 0
-        ? topProducts.map((row) => ({
+        ? topProducts.map((row: any) => ({
             name: row.name,
             sales: Number(row.sales) || 0,
             revenue: `₨${Number(row.revenue || 0).toLocaleString()}`,

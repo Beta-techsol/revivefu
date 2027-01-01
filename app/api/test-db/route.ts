@@ -27,7 +27,7 @@ export async function GET() {
     return Response.json({
       success: true,
       connection: connectionTest,
-      tables: tables.map((t) => t.table_name),
+      tables: tables.map((t: any) => t.table_name),
       tableCounts,
       message: "Database connection successful",
     })

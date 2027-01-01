@@ -114,13 +114,13 @@ export async function GET(request: NextRequest) {
     console.log(`Returning ${filteredTransactions.length} filtered transactions`)
 
     // Calculate summary stats
-    const totalAmount = filteredTransactions.reduce((sum, t) => sum + t.amount, 0)
+    const totalAmount = filteredTransactions.reduce((sum: number, t: any) => sum + t.amount, 0)
     const paidAmount = filteredTransactions
-      .filter((t) => t.paymentStatus === "paid")
-      .reduce((sum, t) => sum + t.amount, 0)
+      .filter((t: any) => t.paymentStatus === "paid")
+      .reduce((sum: number, t: any) => sum + t.amount, 0)
     const pendingAmount = filteredTransactions
-      .filter((t) => t.paymentStatus === "pending")
-      .reduce((sum, t) => sum + t.amount, 0)
+      .filter((t: any) => t.paymentStatus === "pending")
+      .reduce((sum: number, t: any) => sum + t.amount, 0)
 
     return NextResponse.json({
       success: true,

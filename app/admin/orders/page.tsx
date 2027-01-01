@@ -603,7 +603,7 @@ export default function AdminOrdersPage() {
         <OrderDetailModal
           isOpen={!!selectedOrderId}
           onClose={() => setSelectedOrderId(null)}
-          orderId={selectedOrderId}
+          orderId={Number(selectedOrderId)}
         />
       )}
 

@@ -90,7 +90,7 @@ export function RevitalizeSection() {
               {/* Main Typography - Stacked Vertically */}
               <div className="space-y-4">
                 {/* Revitalize in Dancing Script */}
-                <h1
+                <h2
                   className="text-white leading-none"
                   style={{
                     fontFamily: "Dancing Script, cursive",
@@ -99,7 +99,7 @@ export function RevitalizeSection() {
                   }}
                 >
                   Revitalize
-                </h1>
+                </h2>
 
                 {/* Your Living Area in Raleway - One Line */}
                 <div

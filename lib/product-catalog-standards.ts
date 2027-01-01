@@ -225,6 +225,86 @@ export async function ensureProductCatalogStandards(options?: {
         colorColumnDropped = true
       }
 
+      // 4. Safe, idempotent category hygiene (no deletions, collision-checked)
+      try {
+        // Trim leading/trailing whitespace in category names (e.g., " Computer | Study Table")
+        await sql`
+          UPDATE categories
+          SET name = TRIM(name)
+          WHERE name IS NOT NULL AND name <> TRIM(name)
+        `
+
+        // Fix malformed slug 'office-furniture->-office-chairs' and deactivate only if 0 products reference it
+        const malformedRows = await sql`
+          SELECT
+            c.id,
+            c.slug,
+            (
+              SELECT COUNT(*)::int FROM products p WHERE p.category_id = c.id
+            ) + (
+              SELECT COUNT(*)::int FROM product_categories pc WHERE pc.category_id = c.id
+            ) AS ref_count
+          FROM categories c
+          WHERE c.slug = 'office-furniture->-office-chairs'
+        `
+        if (Array.isArray(malformedRows) && malformedRows.length > 0) {
+          const row = malformedRows[0] as any
+          const targetSlug = "office-furniture-office-chairs"
+          const collision = await sql`SELECT id FROM categories WHERE slug = ${targetSlug} LIMIT 1`
+          if (!Array.isArray(collision) || collision.length === 0) {
+            if (Number(row.ref_count) === 0) {
+              await sql`
+                UPDATE categories
+                SET slug = ${targetSlug}, is_active = false
+                WHERE id = ${row.id}
+              `
+            } else {
+              await sql`
+                UPDATE categories
+                SET slug = ${targetSlug}
+                WHERE id = ${row.id}
+              `
+            }
+          } else if (Number(row.ref_count) === 0) {
+            await sql`UPDATE categories SET is_active = false WHERE id = ${row.id}`
+          }
+        }
+
+        // Fix typo 'Settees Banches' -> 'Settees Benches' (update slug only if 0 products reference it and no collision)
+        const typoRows = await sql`
+          SELECT
+            c.id,
+            c.slug,
+            (
+              SELECT COUNT(*)::int FROM products p WHERE p.category_id = c.id
+            ) + (
+              SELECT COUNT(*)::int FROM product_categories pc WHERE pc.category_id = c.id
+            ) AS ref_count
+          FROM categories c
+          WHERE LOWER(TRIM(c.name)) = 'settees banches' OR c.slug = 'settees-banches'
+        `
+        if (Array.isArray(typoRows) && typoRows.length > 0) {
+          const row = typoRows[0] as any
+          const targetSlug = "settees-benches"
+          const collision = await sql`SELECT id FROM categories WHERE slug = ${targetSlug} AND id <> ${row.id} LIMIT 1`
+          if (Number(row.ref_count) === 0 && (!Array.isArray(collision) || collision.length === 0)) {
+            await sql`
+              UPDATE categories
+              SET name = 'Settees Benches', slug = ${targetSlug}
+              WHERE id = ${row.id}
+            `
+          } else {
+            await sql`
+              UPDATE categories
+              SET name = 'Settees Benches'
+              WHERE id = ${row.id}
+            `
+          }
+        }
+      } catch (err) {
+        console.warn("[catalog-standards] Non-fatal category cleanup warning:", err)
+      }
+
       globalForCatalog.__reviveCatalogStandardsDone = true
       return {
         applied: true,

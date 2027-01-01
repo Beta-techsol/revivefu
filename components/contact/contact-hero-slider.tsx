@@ -97,7 +97,11 @@ export function ContactHeroSlider() {
                   index === currentSlide ? "opacity-100 translate-y-0" : "opacity-0 translate-y-[-30px]"
                 }`}
               >
-                <h1 className="text-3xl font-bold mb-2">{slide.title}</h1>
+                {index === 0 ? (
+                  <h1 className="text-3xl font-bold mb-2">{slide.title}</h1>
+                ) : (
+                  <h2 className="text-3xl font-bold mb-2">{slide.title}</h2>
+                )}
                 <h2 className="text-xl mb-4 text-gray-300">{slide.subtitle}</h2>
               </div>
               <div

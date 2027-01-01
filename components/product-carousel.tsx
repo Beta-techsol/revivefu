@@ -26,11 +26,16 @@ interface ProductCarouselProps {
   subtitle?: string
 }
 
-export function ProductCarousel({ title = "Best Seller Products", subtitle }: ProductCarouselProps) {
-  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
+export function ProductCarousel({
+  products: propProducts,
+  title = "Best Seller Products",
+  subtitle,
+}: ProductCarouselProps) {
+  const hasInitialProducts = Array.isArray(propProducts) && propProducts.length > 0
+  const [selectedProduct, setSelectedProduct] = useState<any>(null)
   const [isQuickViewOpen, setIsQuickViewOpen] = useState(false)
-  const [products, setProducts] = useState<Product[]>([])
-  const [loading, setLoading] = useState(true)
+  const [products, setProducts] = useState<Product[]>(hasInitialProducts ? propProducts : [])
+  const [loading, setLoading] = useState(!hasInitialProducts)
   const carouselRef = useRef<HTMLDivElement>(null)
   const isPausedRef = useRef(false)
 
@@ -141,8 +146,13 @@ export function ProductCarousel({ title = "Best Seller Products", subtitle }: Pr
   }, [loading, products.length])
 
   useEffect(() => {
+    if (Array.isArray(propProducts) && propProducts.length > 0) {
+      setProducts(propProducts)
+      setLoading(false)
+      return
+    }
     fetchProducts()
-  }, [])
+  }, [propProducts])
 
   const handleQuickView = (product: Product) => {
     setSelectedProduct(product)
@@ -232,7 +242,7 @@ export function ProductCarousel({ title = "Best Seller Products", subtitle }: Pr
         >
           {duplicatedProducts.map((product, index) => (
             <div key={`${product.slug}-${index}`} className="flex-shrink-0 w-[300px] px-3">
-              <ProductCard product={product} onQuickView={handleQuickView} />
+              <ProductCard product={product as any} onQuickView={handleQuickView as any} />
             </div>
           ))}
         </div>

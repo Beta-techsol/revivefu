@@ -129,7 +129,7 @@ export function EnhancedHeader() {
               >
                 <User className="h-5 w-5" />
               </Button>
-              <AccountDropdown isOpen={showAccountDropdown} onClose={() => setShowAccountDropdown(false)} user={user} />
+              <AccountDropdown isOpen={showAccountDropdown} onClose={() => setShowAccountDropdown(false)} />
             </div>
 
             {/* Wishlist Dropdown */}

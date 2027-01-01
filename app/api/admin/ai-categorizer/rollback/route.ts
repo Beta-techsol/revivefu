@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
     // Start rollback process
     const rollbackSessionId = crypto.randomUUID()
 
-    await sql.begin(async (sql) => {
+    await sql.begin(async (sql: any) => {
       // Create rollback session record
       await sql`
         INSERT INTO ai_categorization_sessions (
@@ -144,7 +144,7 @@ export async function POST(request: NextRequest) {
         rollbackSessionId,
         productsRolledBack:
           await sql`SELECT COUNT(*) as count FROM product_category_backups WHERE session_id = ${sessionId}`.then(
-            (r) => r[0]?.count || 0,
+            (r: any) => r[0]?.count || 0,
           ),
       },
       "info",

@@ -118,7 +118,7 @@ export function generateBreadcrumbSchema(product: ProductSEOData) {
         "@type": "ListItem",
         position: 3,
         name: product.category,
-        item: `${seoConfig.baseUrl}/shop?category=${product.category}`,
+        item: `${seoConfig.baseUrl}/category/${encodeURIComponent(String(product.category || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""))}`,
       },
       {
         "@type": "ListItem",

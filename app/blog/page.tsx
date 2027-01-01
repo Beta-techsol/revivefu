@@ -103,9 +103,12 @@ export default function BlogPage() {
         setBlogPosts(data.posts || [])
         setPagination(data.pagination)
 
-        // Extract unique categories and tags
-        const categories = [...new Set(data.posts?.map((post: BlogPost) => post.category).filter(Boolean))]
-        const tags = [...new Set(data.posts?.flatMap((post: BlogPost) => post.tags || []).filter(Boolean))]
+        const categories = Array.from(
+          new Set<string>((data.posts || []).map((post: BlogPost) => post.category).filter(Boolean)),
+        )
+        const tags = Array.from(
+          new Set<string>((data.posts || []).flatMap((post: BlogPost) => post.tags || []).filter(Boolean)),
+        )
         setAvailableCategories(categories.sort())
         setAvailableTags(tags.sort())
       } else {

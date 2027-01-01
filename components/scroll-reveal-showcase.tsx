@@ -20,7 +20,7 @@ const showcaseItems: ShowcaseItem[] = [
     description: "Transform your living space with our collection of sophisticated chairs. From modern accent pieces to classic armchairs, find the perfect seating solution that combines comfort with timeless style.",
     image: "/showcase/chair.avif",
     buttonText: "SHOP NOW",
-    href: "/shop?category=chairs"
+    href: "/category/casual-chairs"
   },
   {
     id: "office-furniture",
@@ -28,7 +28,7 @@ const showcaseItems: ShowcaseItem[] = [
     description: "Upgrade your workspace with ergonomic and stylish office furniture. From sleek desks to comfortable chairs, find everything you need for a productive and modern office!",
     image: "/showcase/office-furniture.avif",
     buttonText: "SHOP NOW",
-    href: "/shop?category=office"
+    href: "/office"
   },
   {
     id: "luxury-sofas",
@@ -36,7 +36,7 @@ const showcaseItems: ShowcaseItem[] = [
     description: "Experience ultimate comfort with our premium sofa collection. Crafted with the finest materials and attention to detail, each piece is designed to be the centerpiece of your living room.",
     image: "/showcase/sofa.avif",
     buttonText: "SHOP NOW",
-    href: "/shop?category=sofas"
+    href: "/category/sofas"
   }
 ]
 

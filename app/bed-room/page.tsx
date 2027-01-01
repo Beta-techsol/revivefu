@@ -1,5 +1,8 @@
 import type { Metadata } from "next"
-import ShopPageWrapper from "@/components/shop-page-wrapper"
+import { getStorefrontProducts } from "@/lib/storefront-products"
+import { ShopPageClient } from "@/components/shop/shop-page-client"
+
+export const revalidate = 120
 
 export const metadata: Metadata = {
   title: "Bedroom Furniture in Pakistan | Beds, Wardrobes & More | Revive Furniture",
@@ -51,6 +54,24 @@ export const metadata: Metadata = {
   },
 }
 
-export default function BedRoomPage() {
-  return <ShopPageWrapper initialSearch="Bed Room" />
+export default async function BedRoomPage() {
+  const products = await getStorefrontProducts()
+
+  return (
+    <ShopPageClient
+      initialProducts={products}
+      initialSearch="Bed Room"
+      pageTitle="Bedroom Furniture in Pakistan"
+      pageDescription="Discover beds and bedroom furniture designed for durability, storage, and everyday comfort with delivery across Pakistan."
+      breadcrumbLabel="Bed Room"
+      canonicalUrl="https://revivefurniture.pk/bed-room"
+      showHeroSlider={true}
+      relatedCategoryLinks={[
+        { label: "Beds", href: "/category/beds" },
+        { label: "Bed Room Furniture", href: "/category/bed-room-furniture" },
+        { label: "Storage", href: "/category/storage" },
+        { label: "Home Furniture", href: "/category/home-furniture" },
+      ]}
+    />
+  )
 }

@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
       LIMIT 3
     `
 
-    const recentOrders = recentOrdersResult.map((order) => ({
+    const recentOrders = recentOrdersResult.map((order: any) => ({
       id: order.order_number,
       date: new Date(order.created_at).toLocaleDateString("en-US", {
         year: "numeric",
@@ -104,11 +104,12 @@ export async function GET(request: NextRequest) {
 
     console.log("Recent orders:", recentOrders.length)
 
+    const userRecord = user as any
     const userName = isAdmin
-      ? user.name
-      : user.first_name && user.last_name
-        ? `${user.first_name} ${user.last_name}`
-        : user.email
+      ? userRecord.name || userRecord.email
+      : userRecord.first_name && userRecord.last_name
+        ? `${userRecord.first_name} ${userRecord.last_name}`
+        : userRecord.email
 
     return NextResponse.json({
       success: true,

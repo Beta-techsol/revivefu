@@ -1,5 +1,8 @@
-import type { Metadata } from "next";
-import ShopPageWrapper from "@/components/shop-page-wrapper";
+import type { Metadata } from "next"
+import { getStorefrontProducts } from "@/lib/storefront-products"
+import { ShopPageClient } from "@/components/shop/shop-page-client"
+
+export const revalidate = 120
 
 export const metadata: Metadata = {
   title:
@@ -54,8 +57,29 @@ export const metadata: Metadata = {
       "max-snippet": -1,
     },
   },
-};
+}
 
-export default function HomeDecorPage() {
-  return <ShopPageWrapper initialSearch="Home Decor" />;
+export default async function HomeDecorPage() {
+  const products = await getStorefrontProducts()
+
+  return (
+    <ShopPageClient
+      initialProducts={products}
+      initialSearch="Home Decor"
+      pageTitle="Home Decor Items in Pakistan"
+      pageDescription="Explore accent furniture and interior pieces from Revive Furniture. Dedicated home decor accessories are currently being stocked."
+      breadcrumbLabel="Home Decor"
+      canonicalUrl="https://revivefurniture.pk/home-decor"
+      showHeroSlider={true}
+      emptyMessage="No dedicated home decor items are currently listed. Use the links above to explore our available living room, table, and seating collections."
+      relatedCategoryLinks={[
+        { label: "Living Room", href: "/category/living-room" },
+        { label: "Center Tables", href: "/category/center-tables" },
+        { label: "Side Tables", href: "/category/side-tables" },
+        { label: "Coffee Table", href: "/category/coffee-table" },
+        { label: "Casual Chairs", href: "/category/casual-chairs" },
+        { label: "Sofas", href: "/category/sofas" },
+      ]}
+    />
+  )
 }

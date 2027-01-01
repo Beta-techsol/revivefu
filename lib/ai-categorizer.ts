@@ -246,7 +246,7 @@ Respond in JSON format:
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "")
 
-      const result = await sql.begin(async (sql) => {
+      const result = await sql.begin(async (sql: any) => {
         const categoryResult = await sql`
           INSERT INTO categories (name, description, slug, is_active, sort_order, created_at, updated_at)
           VALUES (${sanitizedName}, ${sanitizedDescription}, ${slug}, true, 999, NOW(), NOW())
@@ -339,7 +339,7 @@ Respond in JSON format:
         throw new Error(`Category ${categoryId} not found or inactive`)
       }
 
-      await sql.begin(async (sql) => {
+      await sql.begin(async (sql: any) => {
         await sql`
           UPDATE products 
           SET category_id = ${categoryId}, updated_at = NOW()

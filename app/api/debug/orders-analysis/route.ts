@@ -70,14 +70,14 @@ export async function GET() {
     `
 
     // Analyze data issues
-    const issues = []
+    const issues: string[] = []
     const dataAnalysis = {
       totalOrders: ordersResult.length,
       ordersWithInvalidAmounts: 0,
       ordersWithMissingData: 0,
     }
 
-    ordersResult.forEach((order) => {
+    ordersResult.forEach((order: any) => {
       if (isNaN(Number.parseFloat(order.total_amount))) {
         dataAnalysis.ordersWithInvalidAmounts++
         issues.push(`Order ${order.id} has invalid total_amount: ${order.total_amount}`)

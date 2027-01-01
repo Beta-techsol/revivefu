@@ -79,10 +79,11 @@ export function generateCategoryMetadata(
     image?: string | null
   },
 ): Metadata {
-  const defaultTitle = `${categoryName} Furniture Online Pakistan | Revive Furniture`
+  const cleanName = categoryName.trim()
+  const defaultTitle = `${cleanName} Furniture Online Pakistan | Revive Furniture`
   const defaultDescription =
     options?.description?.trim() ||
-    `Browse our collection of ${categoryName} furniture in Pakistan. Quality wooden ${categoryName}, affordable prices, delivery to Lahore, Karachi, Islamabad.`
+    `Browse our collection of ${cleanName} furniture in Pakistan. Quality wooden ${cleanName}, affordable prices, delivery to Lahore, Karachi, Islamabad.`
 
   const title = options?.seoTitle?.trim() || defaultTitle
   const description = generateMetaDescription(options?.metaDescription?.trim() || defaultDescription, 165)
@@ -90,11 +91,11 @@ export function generateCategoryMetadata(
     Array.isArray(options?.keywords) && options.keywords.length > 0
       ? options.keywords.filter(Boolean)
       : [
-          categoryName,
-          `${categoryName} furniture`,
-          `${categoryName} Pakistan`,
-          `${categoryName} Lahore`,
-          `buy ${categoryName}`,
+          cleanName,
+          `${cleanName} furniture`,
+          `${cleanName} Pakistan`,
+          `${cleanName} Lahore`,
+          `buy ${cleanName}`,
           "furniture online",
           "furniture Pakistan",
         ]

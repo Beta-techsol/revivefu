@@ -81,7 +81,7 @@ export async function GET(request: NextRequest) {
       LIMIT ${limit} OFFSET ${offset}
     `
 
-    const orders = ordersResult.map((order) => ({
+    const orders = ordersResult.map((order: any) => ({
       id: order.id,
       orderNumber: order.order_number,
       customerName: order.customer_name,

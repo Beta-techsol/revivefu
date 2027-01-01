@@ -20,7 +20,9 @@ type AddToCartInput = Omit<CartItem, "quantity"> & { quantity?: number }
 interface CartContextType {
   items: CartItem[]
   addToCart: (item: AddToCartInput) => void
+  addItem: (item: AddToCartInput) => void
   removeFromCart: (id: string) => void
+  removeItem: (id: string) => void
   updateQuantity: (id: string, quantity: number) => void
   clearCart: () => void
   total: number
@@ -107,7 +109,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
       value={{
         items,
         addToCart,
+        addItem: addToCart,
         removeFromCart,
+        removeItem: removeFromCart,
         updateQuantity,
         clearCart,
         total,

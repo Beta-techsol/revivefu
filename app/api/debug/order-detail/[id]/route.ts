@@ -166,8 +166,8 @@ export async function GET(request: Request, { params }: { params: { id: string }
       itemsData: itemsResult,
       statusHistoryCount: statusHistoryResult.length,
       statusHistoryData: statusHistoryResult,
-      orderItemsColumns: orderItemsColumnsResult.map((col) => col.column_name),
-      productColumns: productColumnsResult.map((col) => col.column_name),
+      orderItemsColumns: orderItemsColumnsResult.map((col: any) => col.column_name),
+      productColumns: productColumnsResult.map((col: any) => col.column_name),
       dataTypes: {
         total_amount: {
           type: typeof order.total_amount,
@@ -182,7 +182,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
           parsed: Number.parseFloat(order.subtotal),
         },
       },
-      issues: [],
+      issues: [] as string[],
     }
 
     // Check for data issues

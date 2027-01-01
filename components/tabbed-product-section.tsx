@@ -232,7 +232,7 @@ export function TabbedProductSection() {
                   className="animate-fade-in-up"
                   style={{ animationDelay: `${(index + 1) * 100}ms` }}
                 >
-                  <ProductCard product={product} onQuickView={handleQuickView} />
+                  <ProductCard product={product} onQuickView={handleQuickView as any} />
                 </div>
               ))}
 
@@ -253,7 +253,7 @@ export function TabbedProductSection() {
                   className="animate-fade-in-up"
                   style={{ animationDelay: `${(index + 4) * 100}ms` }}
                 >
-                  <ProductCard product={product} onQuickView={handleQuickView} />
+                  <ProductCard product={product} onQuickView={handleQuickView as any} />
                 </div>
               ))}
 

@@ -346,6 +346,7 @@ export async function ensureSeoSchema(): Promise<void> {
           Number(p?.meta_col_count) === 3 &&
           Number(p?.oauth_col_count) === 3
         ) {
+          await ensureProductCatalogStandards()
           return
         }
       } catch {

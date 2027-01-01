@@ -10,7 +10,7 @@ cloudinary.config({
 
 export async function GET() {
   try {
-    const debug = {
+    const debug: Record<string, any> = {
       cloudinaryConfig: {
         cloud_name: process.env.CLOUDINARY_CLOUD_NAME ? "Set" : "Missing",
         api_key: process.env.CLOUDINARY_API_KEY ? "Set" : "Missing",

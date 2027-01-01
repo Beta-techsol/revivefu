@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Check if required packages are available
-    const packagesCheck = {}
+    const packagesCheck: Record<string, boolean> = {}
     try {
       require("bcryptjs")
       packagesCheck.bcryptjs = true

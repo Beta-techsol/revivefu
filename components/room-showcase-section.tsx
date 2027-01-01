@@ -18,28 +18,28 @@ const roomShowcases: RoomShowcase[] = [
     title: "Living Room",
     productName: "Executive Bed Collections",
     image: "/backgrounds/bg3-1.jpg",
-    link: "/shop?category=bed",
+    link: "/category/beds",
   },
   {
     id: "living-room",
     title: "Study Room",
     productName: "Modern Study Sets",
     image: "/backgrounds/reading.jpg",
-    link: "/shop?category=Study",
+    link: "/category/computer-study-table",
   },
   {
     id: "study-room",
     title: "Home Decor",
     productName: "Decoration Expert",
     image: "/backgrounds/office-room.jpg",
-    link: "/shop?category=study-room",
+    link: "/home-decor",
   },
   {
     id: "Sofa Sets",
     title: "BED ROOM",
     productName: "Luxury Sofas Sets",
     image: "/backgrounds/bg1-2.jpg",
-    link: "/shop?category=bedroom",
+    link: "/bed-room",
   },
 ]
 

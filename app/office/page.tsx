@@ -1,5 +1,8 @@
-import type { Metadata } from "next";
-import ShopPageWrapper from "@/components/shop-page-wrapper";
+import type { Metadata } from "next"
+import { getStorefrontProducts } from "@/lib/storefront-products"
+import { ShopPageClient } from "@/components/shop/shop-page-client"
+
+export const revalidate = 120
 
 export const metadata: Metadata = {
   title:
@@ -54,8 +57,32 @@ export const metadata: Metadata = {
       "max-snippet": -1,
     },
   },
-};
+}
 
-export default function OfficePage() {
-  return <ShopPageWrapper initialSearch="Office" />;
+export default async function OfficePage() {
+  const products = await getStorefrontProducts()
+
+  return (
+    <ShopPageClient
+      initialProducts={products}
+      initialSearch="Office"
+      pageTitle="Office Furniture in Pakistan"
+      pageDescription="Explore executive tables, ergonomic office chairs, manager desks, workstations, meeting tables, reception desks, and office storage crafted for productive workspaces."
+      breadcrumbLabel="Office"
+      canonicalUrl="https://revivefurniture.pk/office"
+      showHeroSlider={true}
+      relatedCategoryLinks={[
+        { label: "Executive Tables", href: "/category/executive-tables" },
+        { label: "Executive Chairs", href: "/category/executive-chairs" },
+        { label: "Manager Tables", href: "/category/manager-tables" },
+        { label: "Manager Chairs", href: "/category/manager-chairs" },
+        { label: "Staff Chairs", href: "/category/staff-chairs" },
+        { label: "Visitor Chairs", href: "/category/visitor-chairs" },
+        { label: "WorkStations", href: "/category/workstations" },
+        { label: "Meeting Tables", href: "/category/meeting-tables" },
+        { label: "Reception Desk", href: "/category/reception-desk" },
+        { label: "Filing Cabinets", href: "/category/filing-cabinets" },
+      ]}
+    />
+  )
 }

@@ -170,10 +170,15 @@ export function SearchComponent() {
     setIsFocused(false)
     router.push(`/shop?search=${encodeURIComponent(searchQuery)}`)
   }
-const handleCategory = (categorySlug: string) => {
+const handleCategory = (categorySlugOrName: string) => {
   setIsOpen(false)
   setIsFocused(false)
-  router.push(`/shop?categories=${encodeURIComponent(categorySlug)}`)
+  const trimmed = (categorySlugOrName || "").trim()
+  if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(trimmed)) {
+    router.push(`/category/${encodeURIComponent(trimmed)}`)
+    return
+  }
+  router.push(`/shop?categories=${encodeURIComponent(trimmed)}`)
 }
 
   const handleProductClick = (product: SearchProduct) => {

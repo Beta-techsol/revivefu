@@ -1,7 +1,25 @@
+import type { Metadata } from "next"
 import { ContactHeroSlider } from "@/components/contact/contact-hero-slider"
 import { ContactInfo } from "@/components/contact/contact-info"
 import { ContactForm } from "@/components/contact/contact-form"
 import { MapPin } from "lucide-react"
+
+export const metadata: Metadata = {
+  title: "Contact Revive Furniture | Johar Town Lahore Showroom & Support",
+  description:
+    "Get in touch with Revive Furniture in Johar Town, Lahore for executive office furniture quotes, custom orders, delivery inquiries, and customer support.",
+  alternates: {
+    canonical: "https://revivefurniture.pk/contact",
+  },
+  openGraph: {
+    title: "Contact Revive Furniture | Johar Town Lahore Showroom & Support",
+    description:
+      "Get in touch with Revive Furniture in Johar Town, Lahore for executive office furniture quotes, custom orders, and support.",
+    url: "https://revivefurniture.pk/contact",
+    siteName: "Revive Furniture",
+    type: "website",
+  },
+}
 
 export default function ContactPage() {
   return (

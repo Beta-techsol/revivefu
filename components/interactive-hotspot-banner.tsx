@@ -121,9 +121,9 @@ export function InteractiveHotspotBanner() {
       <div className="relative h-full flex flex-col justify-center items-center text-center px-4">
         {/* Main Heading */}
         <div className="mb-8 max-w-4xl">
-          <h1 className="text-6xl md:text-8xl font-normal tracking-wider mb-4 font-['Poppins'] outline-text">
+          <h2 className="text-6xl md:text-8xl font-normal tracking-wider mb-4 font-['Poppins'] outline-text">
             SHOP THE LOOK
-          </h1>
+          </h2>
           <h2
             className="text-white leading-relaxed max-w-3xl mx-auto font-['Poppins'] font-normal"
             style={{ fontSize: "15px" }}

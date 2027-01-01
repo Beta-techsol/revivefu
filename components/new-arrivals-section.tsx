@@ -157,7 +157,7 @@ export function NewArrivalsSection() {
                     className="bg-white text-black hover:bg-gray-100 font-semibold px-4 sm:px-6 py-2 sm:py-3 rounded-md transition-colors text-sm sm:text-base"
                     asChild
                   >
-                    <Link href="/shop?category=coffee-tables">Learn More →</Link>
+                    <Link href="/category/coffee-table">Learn More →</Link>
                   </Button>
                 </div>
               </div>

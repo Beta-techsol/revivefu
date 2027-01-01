@@ -6,14 +6,17 @@ interface WishlistItem {
   id: string
   name: string
   price: number
+  originalPrice?: number
   image: string
-  description: string
+  description?: string
+  inStock?: boolean
 }
 
 interface WishlistContextType {
   items: WishlistItem[]
   addToWishlist: (item: WishlistItem) => void
   removeFromWishlist: (id: string) => void
+  removeItem: (id: string) => void
   clearWishlist: () => void
   isInWishlist: (id: string) => boolean
   itemCount: number
@@ -67,6 +70,7 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
     items,
     addToWishlist,
     removeFromWishlist,
+    removeItem: removeFromWishlist,
     clearWishlist,
     isInWishlist,
     itemCount: items.length,

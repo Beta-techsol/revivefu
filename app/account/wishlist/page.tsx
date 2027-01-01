@@ -91,11 +91,11 @@ export default function WishlistPage() {
                   <span className="text-sm text-gray-500 line-through">₨{item.originalPrice.toLocaleString()}</span>
                 )}
               </div>
-              {!item.inStock && <p className="text-xs text-red-500 mb-2">Out of Stock</p>}
+              {item.inStock === false && <p className="text-xs text-red-500 mb-2">Out of Stock</p>}
               <div className="flex space-x-2">
                 <Button
                   onClick={() => handleAddToCart(item)}
-                  disabled={!item.inStock}
+                  disabled={item.inStock === false}
                   className="flex-1 bg-gradient-to-r from-[#C53D39] to-[#F1BA69] hover:from-[#B12E2A] hover:to-[#E0A85A] text-white"
                   size="sm"
                 >

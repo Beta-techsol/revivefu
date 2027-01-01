@@ -9,17 +9,18 @@ interface CompareItem {
   originalPrice?: number
   image: string
   category: string
-  material: string
-  brand: string
-  rating: number
-  reviews: number
-  inStock: boolean
+  material?: string
+  brand?: string
+  rating?: number
+  reviews?: number
+  inStock?: boolean
 }
 
 interface CompareContextType {
   items: CompareItem[]
   addToCompare: (item: CompareItem) => void
   removeFromCompare: (id: string) => void
+  removeItem: (id: string) => void
   clearCompare: () => void
   isInCompare: (id: string) => boolean
 }
@@ -81,6 +82,7 @@ export function CompareProvider({ children }: { children: ReactNode }) {
         items,
         addToCompare,
         removeFromCompare,
+        removeItem: removeFromCompare,
         clearCompare,
         isInCompare,
       }}

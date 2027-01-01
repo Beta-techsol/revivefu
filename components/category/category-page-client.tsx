@@ -448,10 +448,22 @@ export default function CategoryPageClient({
               </div>
             ) : (
               <div className="text-center py-12 bg-white rounded-lg border">
-                <p className="text-gray-500 text-lg mb-4">No products found matching your criteria.</p>
-                <Button onClick={handleClearAllFilters} variant="outline">
-                  Clear All Filters
-                </Button>
+                {products.length === 0 ? (
+                  <>
+                    <p className="text-gray-600 text-lg mb-2">No products are currently listed in {category.name}.</p>
+                    <p className="text-sm text-gray-500 mb-4">Explore other collections across our store.</p>
+                    <Link href="/shop">
+                      <Button variant="outline">Browse All Furniture</Button>
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-gray-500 text-lg mb-4">No products found matching your criteria.</p>
+                    <Button onClick={handleClearAllFilters} variant="outline">
+                      Clear All Filters
+                    </Button>
+                  </>
+                )}
               </div>
             )}
 

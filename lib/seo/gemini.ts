@@ -1859,7 +1859,6 @@ export async function generateProductSeoWithGemini(params: {
 
   const validTargetUrls = new Set<string>([
     ...linkContext.officeCategories.map((c) => `/category/${c.slug}`),
-    ...linkContext.officeCategories.map((c) => `/shop?category=${c.slug}`),
     ...linkContext.relatedProducts.map((p) => `/product/${p.slug}`),
     ...linkContext.relevantBlogs.map((b) => `/blog/${b.slug}`),
   ])

@@ -239,7 +239,7 @@ export function VideoShowcaseSection() {
       {/* Centered text only */}
       <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
         <div className="text-center">
-          <h1
+          <p
             className="dancing-font glass-text shimmer-text"
             style={{
               fontSize: "120px",
@@ -249,7 +249,7 @@ export function VideoShowcaseSection() {
             }}
           >
             Crafted
-          </h1>
+          </p>
         </div>
       </div>
 

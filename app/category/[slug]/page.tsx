@@ -189,8 +189,8 @@ async function getCategoryPageData(slug: string): Promise<{
 
   const category: CategoryPageData = {
     id: String(cat.id),
-    name: String(cat.name || ""),
-    slug: String(cat.slug || slug),
+    name: String(cat.name || "").trim(),
+    slug: String(cat.slug || slug).trim(),
     description: String(cat.description || ""),
     image_url: String(cat.image_url || ""),
     parent_id: cat.parent_id != null ? String(cat.parent_id) : null,

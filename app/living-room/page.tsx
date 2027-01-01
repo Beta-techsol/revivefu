@@ -1,5 +1,8 @@
-import type { Metadata } from "next";
-import ShopPageWrapper from "@/components/shop-page-wrapper";
+import type { Metadata } from "next"
+import { getStorefrontProducts } from "@/lib/storefront-products"
+import { ShopPageClient } from "@/components/shop/shop-page-client"
+
+export const revalidate = 120
 
 export const metadata: Metadata = {
   title: "Living Room Furniture in Pakistan | Revive Furniture",
@@ -51,8 +54,28 @@ export const metadata: Metadata = {
       "max-snippet": -1,
     },
   },
-};
+}
 
-export default function LivingRoomPage() {
-  return <ShopPageWrapper initialSearch="Living Room" />;
+export default async function LivingRoomPage() {
+  const products = await getStorefrontProducts()
+
+  return (
+    <ShopPageClient
+      initialProducts={products}
+      initialSearch="Living Room"
+      pageTitle="Living Room Furniture in Pakistan"
+      pageDescription="Browse sofas, center tables, casual chairs, coffee tables, recliners, and side tables built for comfortable modern living spaces across Pakistan."
+      breadcrumbLabel="Living Room"
+      canonicalUrl="https://revivefurniture.pk/living-room"
+      showHeroSlider={true}
+      relatedCategoryLinks={[
+        { label: "Sofas", href: "/category/sofas" },
+        { label: "Center Tables", href: "/category/center-tables" },
+        { label: "Casual Chairs", href: "/category/casual-chairs" },
+        { label: "Coffee Table", href: "/category/coffee-table" },
+        { label: "Side Tables", href: "/category/side-tables" },
+        { label: "Recliner", href: "/category/recliner" },
+      ]}
+    />
+  )
 }

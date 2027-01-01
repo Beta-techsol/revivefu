@@ -52,9 +52,22 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       })
     }
 
-    // 2. Active & indexable categories
+    // 2. Active, indexable, non-empty categories with clean slugs only
     const categoryRows = hasDatabaseUrl
-      ? await sql`SELECT * FROM categories WHERE is_active = true ORDER BY sort_order ASC, name ASC`
+      ? await sql`
+          SELECT
+            c.*,
+            (
+              SELECT COUNT(DISTINCT p.id)::int
+              FROM products p
+              LEFT JOIN product_categories pc ON pc.product_id = p.id
+              WHERE p.status = 'active'
+                AND (p.category_id = c.id OR pc.category_id = c.id)
+            ) as active_product_count
+          FROM categories c
+          WHERE c.is_active = true
+          ORDER BY c.sort_order ASC, c.name ASC
+        `
       : await sql`SELECT * FROM categories WHERE is_active = true`
 
     const aiCategoryMap = new Map<string, any>()
@@ -75,7 +88,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
     for (const row of categoryRows || []) {
       const slug = typeof row.slug === "string" ? row.slug.trim() : ""
-      if (!slug) continue
+      if (!slug || !/^[a-z0-9-]+$/i.test(slug)) continue
+      if (hasDatabaseUrl && Number(row.active_product_count ?? 0) <= 0) continue
       const aiRow = aiCategoryMap.get(String(row.id)) || null
       const resolved = resolveActiveCategorySeo(row, aiRow)
       if (resolved.robotsIndex === false) continue

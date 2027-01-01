@@ -46,7 +46,7 @@ export async function POST() {
       WHERE table_name = 'order_items'
     `
 
-    const hasProductIdColumn = orderItemsColumns.some((col) => col.column_name === "product_id")
+    const hasProductIdColumn = orderItemsColumns.some((col: any) => col.column_name === "product_id")
 
     if (!hasProductIdColumn) {
       await sql`

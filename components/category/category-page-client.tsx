@@ -67,8 +67,8 @@ export default function CategoryPageClient({
 }: CategoryPageClientProps) {
   const category = initialCategory
   const products = initialProducts
-  const [sidebarVisible, setSidebarVisible] = useState(false)
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
+  const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid")
   const [sortBy, setSortBy] = useState("featured")
   const [itemsPerPage, setItemsPerPage] = useState(12)
@@ -240,8 +240,11 @@ export default function CategoryPageClient({
         }
       : null
 
+  const heroDescription = (category.seo.shortIntro || category.description || "").trim()
+  const isLongDescription = heroDescription.length > 240
+
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-neutral-50">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbSchema) }}
@@ -257,165 +260,202 @@ export default function CategoryPageClient({
         />
       )}
 
-      {/* Category Header */}
-      <div className="bg-white border-b">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <nav aria-label="Breadcrumb" className="flex items-center space-x-2 text-sm text-gray-500 mb-4">
-            <Link href="/" className="hover:text-[#C53D39]">
-              Home
-            </Link>
-            <span>/</span>
-            <Link href="/shop" className="hover:text-[#C53D39]">
-              Shop
-            </Link>
-            <span>/</span>
-            <span className="text-gray-900">{category.name}</span>
-          </nav>
-
-          <div className="flex items-center justify-between flex-wrap gap-4">
-            <div className="max-w-3xl">
-              <h1 className="text-3xl font-bold text-gray-900 font-poppins">{category.name}</h1>
-              {(category.seo.shortIntro || category.description) && (
-                <p className="text-gray-600 mt-2 font-poppins leading-relaxed">
-                  {category.seo.shortIntro || category.description}
-                </p>
-              )}
-              <p className="text-sm text-gray-500 mt-2">
-                {filteredProducts.length} {filteredProducts.length === 1 ? "product" : "products"} available
-              </p>
+      {/* Mobile Filters Drawer (preserved behavior) */}
+      {mobileFiltersOpen && (
+        <div className="lg:hidden fixed inset-0 z-50 flex">
+          <div className="fixed inset-0 bg-black/50" onClick={() => setMobileFiltersOpen(false)} />
+          <div className="relative bg-white w-80 max-w-[85vw] h-full overflow-y-auto shadow-xl">
+            <div className="p-4 border-b border-gray-200 flex items-center justify-between sticky top-0 bg-white z-10">
+              <h2 className="text-lg font-semibold text-neutral-900">Filters</h2>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(false)}
+                className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+                aria-label="Close filters"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            <Link href="/shop">
-              <Button variant="outline">
-                <ArrowLeft className="w-4 h-4 mr-2" />
-                All Products
-              </Button>
-            </Link>
-          </div>
-        </div>
-      </div>
-
-      <div className="flex">
-        {/* Desktop Filters Sidebar */}
-        {sidebarVisible && (
-          <div className="hidden lg:block">
             <FiltersSidebar filters={filters} onFiltersChange={handleFiltersChange} products={products} />
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Mobile Filters Sidebar */}
-        {mobileFiltersOpen && (
-          <div className="lg:hidden fixed inset-0 z-50 flex">
-            <div className="fixed inset-0 bg-black bg-opacity-50" onClick={() => setMobileFiltersOpen(false)} />
-            <div className="relative bg-white w-80 max-w-[85vw] h-full overflow-y-auto">
-              <div className="p-4 border-b border-gray-200 flex items-center justify-between">
-                <h2 className="text-lg font-semibold">Filters</h2>
-                <button
-                  type="button"
-                  onClick={() => setMobileFiltersOpen(false)}
-                  className="p-2 hover:bg-gray-100 rounded-full"
-                  aria-label="Close filters"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+        <div className="flex items-start gap-6 lg:gap-8">
+          {/* Desktop Expanded Sticky Filter Sidebar */}
+          <aside
+            aria-label="Product filters"
+            className="hidden lg:block lg:w-72 xl:w-[300px] shrink-0 self-start lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:overscroll-contain sidebar-scroll bg-white border border-neutral-200/80 rounded-2xl"
+          >
+            <FiltersSidebar
+              filters={filters}
+              onFiltersChange={handleFiltersChange}
+              products={products}
+              className="w-full h-auto overflow-visible border-r-0"
+              unboundedSections
+            />
+          </aside>
+
+          {/* Right Scrolling Content Area */}
+          <div className="flex-1 min-w-0 space-y-5">
+            {/* Polished Category Hero Section */}
+            <header className="bg-white border border-neutral-200/80 rounded-2xl px-6 py-6 sm:px-8 sm:py-8">
+              <nav
+                aria-label="Breadcrumb"
+                className="flex flex-wrap items-center gap-2 text-xs sm:text-[13px] text-neutral-500 mb-5 font-poppins"
+              >
+                <Link href="/" className="hover:text-[#C53D39] transition-colors whitespace-nowrap">
+                  Home
+                </Link>
+                <span aria-hidden="true" className="text-neutral-300">
+                  /
+                </span>
+                <Link href="/shop" className="hover:text-[#C53D39] transition-colors whitespace-nowrap">
+                  Shop
+                </Link>
+                <span aria-hidden="true" className="text-neutral-300">
+                  /
+                </span>
+                <span className="text-neutral-800 font-medium">{category.name}</span>
+              </nav>
+
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 sm:gap-6">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1.5">
+                    <h1 className="text-[clamp(1.85rem,3vw,2.6rem)] font-bold tracking-[-0.025em] leading-[1.15] text-neutral-900 font-poppins [text-wrap:balance]">
+                      {category.name}
+                    </h1>
+                    <span className="text-sm text-neutral-500 font-poppins tabular-nums whitespace-nowrap">
+                      {filteredProducts.length} {filteredProducts.length === 1 ? "product" : "products"}
+                    </span>
+                  </div>
+
+                  {heroDescription && (
+                    <div className="mt-4 pt-4 border-t border-neutral-100 max-w-[68ch]">
+                      <p
+                        className={`text-[15px] sm:text-[15.5px] leading-[1.72] text-neutral-600 font-poppins ${
+                          isLongDescription && !descriptionExpanded ? "line-clamp-3" : ""
+                        }`}
+                      >
+                        {heroDescription}
+                      </p>
+                      {isLongDescription && (
+                        <button
+                          type="button"
+                          onClick={() => setDescriptionExpanded((prev) => !prev)}
+                          aria-expanded={descriptionExpanded}
+                          className="mt-2 inline-flex items-center gap-1 text-sm font-medium text-[#C53D39] hover:text-[#a8322e] transition-colors font-poppins focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C53D39]/40 rounded"
+                        >
+                          <span>{descriptionExpanded ? "Show less" : "Read more"}</span>
+                          <ChevronDown
+                            className={`h-4 w-4 transition-transform duration-200 ${
+                              descriptionExpanded ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <Link href="/shop" className="shrink-0 self-start">
+                  <Button
+                    variant="outline"
+                    className="whitespace-nowrap border-neutral-200 text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50 hover:text-neutral-900 font-poppins"
+                  >
+                    <ArrowLeft className="w-4 h-4 mr-2" />
+                    All Products
+                  </Button>
+                </Link>
               </div>
-              <FiltersSidebar filters={filters} onFiltersChange={handleFiltersChange} products={products} />
-            </div>
-          </div>
-        )}
+            </header>
 
-        <div className="flex-1 min-w-0">
-          <FilterTags filters={filters} onRemoveFilter={handleRemoveFilter} onClearAll={handleClearAllFilters} />
-
-          {/* Toolbar */}
-          <div className="bg-white border-b border-gray-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                className="lg:hidden"
-                onClick={() => setMobileFiltersOpen(true)}
-              >
-                <SlidersHorizontal className="w-4 h-4 mr-2" />
-                Filters
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="hidden lg:inline-flex"
-                onClick={() => setSidebarVisible((prev) => !prev)}
-              >
-                <SlidersHorizontal className="w-4 h-4 mr-2" />
-                {sidebarVisible ? "Hide Filters" : "Show Filters"}
-              </Button>
-              <span className="text-sm text-gray-600">
-                Showing {filteredProducts.length === 0 ? 0 : startIndex + 1}–
-                {Math.min(startIndex + itemsPerPage, filteredProducts.length)} of {filteredProducts.length}
-              </span>
+            <div className="overflow-hidden rounded-xl border border-neutral-200/80 bg-white empty:hidden">
+              <FilterTags filters={filters} onRemoveFilter={handleRemoveFilter} onClearAll={handleClearAllFilters} />
             </div>
 
-            <div className="flex items-center gap-2">
-              <Select value={sortBy} onValueChange={setSortBy}>
-                <SelectTrigger className="w-44 h-9">
-                  <SelectValue placeholder="Sort by" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="featured">Featured</SelectItem>
-                  <SelectItem value="price-low">Price: Low to High</SelectItem>
-                  <SelectItem value="price-high">Price: High to Low</SelectItem>
-                  <SelectItem value="rating">Highest Rated</SelectItem>
-                  <SelectItem value="newest">Newest</SelectItem>
-                  <SelectItem value="name">Name: A to Z</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <Select
-                value={String(itemsPerPage)}
-                onValueChange={(val) => {
-                  setItemsPerPage(Number(val))
-                  setCurrentPage(1)
-                }}
-              >
-                <SelectTrigger className="w-24 h-9">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="12">12</SelectItem>
-                  <SelectItem value="24">24</SelectItem>
-                  <SelectItem value="48">48</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <div className="hidden sm:flex items-center border rounded-md overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setViewMode("grid")}
-                  className={`p-2 ${viewMode === "grid" ? "bg-[#C53D39] text-white" : "text-gray-600 hover:bg-gray-100"}`}
-                  aria-label="Grid view"
+            {/* Toolbar */}
+            <div className="bg-white border border-neutral-200/80 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="lg:hidden whitespace-nowrap"
+                  onClick={() => setMobileFiltersOpen(true)}
                 >
-                  <Grid className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("list")}
-                  className={`p-2 ${viewMode === "list" ? "bg-[#C53D39] text-white" : "text-gray-600 hover:bg-gray-100"}`}
-                  aria-label="List view"
+                  <SlidersHorizontal className="w-4 h-4 mr-2" />
+                  Filters
+                </Button>
+                <span className="text-sm text-neutral-600 font-poppins tabular-nums whitespace-nowrap">
+                  Showing {filteredProducts.length === 0 ? 0 : startIndex + 1}–
+                  {Math.min(startIndex + itemsPerPage, filteredProducts.length)} of {filteredProducts.length}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Select value={sortBy} onValueChange={setSortBy}>
+                  <SelectTrigger className="w-44 h-9">
+                    <SelectValue placeholder="Sort by" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="featured">Featured</SelectItem>
+                    <SelectItem value="price-low">Price: Low to High</SelectItem>
+                    <SelectItem value="price-high">Price: High to Low</SelectItem>
+                    <SelectItem value="rating">Highest Rated</SelectItem>
+                    <SelectItem value="newest">Newest</SelectItem>
+                    <SelectItem value="name">Name: A to Z</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <Select
+                  value={String(itemsPerPage)}
+                  onValueChange={(val) => {
+                    setItemsPerPage(Number(val))
+                    setCurrentPage(1)
+                  }}
                 >
-                  <List className="w-4 h-4" />
-                </button>
+                  <SelectTrigger className="w-20 h-9">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="12">12</SelectItem>
+                    <SelectItem value="24">24</SelectItem>
+                    <SelectItem value="48">48</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <div className="hidden sm:flex items-center border border-neutral-200 rounded-md overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("grid")}
+                    className={`p-2 transition-colors ${viewMode === "grid" ? "bg-[#C53D39] text-white" : "text-neutral-600 hover:bg-neutral-100"}`}
+                    aria-label="Grid view"
+                  >
+                    <Grid className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("list")}
+                    className={`p-2 transition-colors ${viewMode === "list" ? "bg-[#C53D39] text-white" : "text-neutral-600 hover:bg-neutral-100"}`}
+                    aria-label="List view"
+                  >
+                    <List className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Product Grid */}
-          <div className="p-4 sm:p-6 max-w-7xl mx-auto">
-            {paginatedProducts.length > 0 ? (
-              <div
-                className={
-                  viewMode === "grid"
-                    ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6"
-                    : "space-y-4"
-                }
-              >
+            {/* Product Grid */}
+            <div>
+              {paginatedProducts.length > 0 ? (
+                <div
+                  className={
+                    viewMode === "grid"
+                      ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-5 sm:gap-6"
+                      : "space-y-4"
+                  }
+                >
                 {paginatedProducts.map((product) => {
                   const images = Array.isArray(product.images) ? product.images : []
                   const cardProduct = {
@@ -513,24 +553,25 @@ export default function CategoryPageClient({
             {validFaqs.length > 0 && (
               <section
                 id="category-faqs"
-                className="mt-8 bg-white border border-gray-200 rounded-xl p-6 sm:p-8"
+                className="mt-8 bg-white border border-neutral-200/80 rounded-2xl p-6 sm:p-8"
               >
-                <h2 className="text-xl font-bold text-gray-900 mb-4 font-poppins">
+                <h2 className="text-xl font-bold text-neutral-900 mb-4 font-poppins">
                   Frequently Asked Questions
                 </h2>
-                <div className="divide-y divide-gray-200">
+                <div className="divide-y divide-neutral-200">
                   {validFaqs.map((faq, idx) => (
                     <details key={`${faq.question}-${idx}`} open className="group py-4 first:pt-0 last:pb-0">
-                      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-semibold text-gray-900">
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-semibold text-neutral-900">
                         <span>{faq.question}</span>
-                        <ChevronDown className="h-4 w-4 shrink-0 text-gray-500 transition-transform group-open:rotate-180" />
+                        <ChevronDown className="h-4 w-4 shrink-0 text-neutral-500 transition-transform group-open:rotate-180" />
                       </summary>
-                      <p className="mt-2 text-sm text-gray-600 leading-relaxed">{faq.answer}</p>
+                      <p className="mt-2 text-sm text-neutral-600 leading-relaxed">{faq.answer}</p>
                     </details>
                   ))}
                 </div>
               </section>
             )}
+            </div>
           </div>
         </div>
       </div>

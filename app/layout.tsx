@@ -295,7 +295,7 @@ export default function RootLayout({
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
       </head>
       <body
-        className={`${inter.className} ${montserrat.variable} ${poppins.variable} ${dancingScript.variable} w-full overflow-x-hidden flex flex-col min-h-screen antialiased`}
+        className={`${inter.className} ${montserrat.variable} ${poppins.variable} ${dancingScript.variable} w-full overflow-x-clip flex flex-col min-h-screen antialiased`}
       >
         <ThemeProvider attribute="class" defaultTheme="light" enableSystem disableTransitionOnChange>
           <AuthProvider>
@@ -304,7 +304,7 @@ export default function RootLayout({
                 <CompareProvider>
                   {/*<TopBar />*/}
                   <Header />
-                  <main className="w-full flex-1 overflow-hidden">{children}</main>
+                  <main className="w-full flex-1 overflow-x-clip">{children}</main>
                   <Footer />
                   <WhatsAppWrapper />
                   <Toaster />

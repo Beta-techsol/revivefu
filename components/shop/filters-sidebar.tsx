@@ -22,6 +22,8 @@ interface FiltersSidebarProps {
   filters: Filters
   onFiltersChange: (filters: Filters) => void
   products?: any[]
+  className?: string
+  unboundedSections?: boolean
 }
 
 function buildFilterOptions(productList: any[]) {
@@ -54,7 +56,13 @@ function buildFilterOptions(productList: any[]) {
   }
 }
 
-export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSidebarProps) {
+export function FiltersSidebar({
+  filters,
+  onFiltersChange,
+  products,
+  className,
+  unboundedSections = false,
+}: FiltersSidebarProps) {
   const [fetchedOptions, setFetchedOptions] = useState({
     categories: [] as string[],
     materials: [] as string[],
@@ -145,8 +153,12 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
     filters.inStockOnly
 
   return (
-    <div className="w-full lg:w-80 bg-white border-r border-gray-200 h-full overflow-y-auto">
-      <div className="p-4 sm:p-6">
+    <div
+      className={
+        className ?? "w-full lg:w-80 bg-white border-r border-gray-200 h-full overflow-y-auto"
+      }
+    >
+      <div className="p-5 sm:p-6">
         {/* Header */}
         <div className="flex items-center justify-between mb-4 sm:mb-6">
           <h3 className="text-base sm:text-lg font-semibold text-gray-900">Filters</h3>
@@ -177,7 +189,11 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
               </Button>
             )}
           </div>
-          <div className="space-y-1 sm:space-y-2 max-h-32 sm:max-h-40 overflow-y-auto">
+          <div
+            className={
+              unboundedSections ? "space-y-1.5 sm:space-y-2" : "space-y-1 sm:space-y-2 max-h-32 sm:max-h-40 overflow-y-auto"
+            }
+          >
             {availableOptions.categories.map((category) => (
               <div key={category} className="flex items-center space-x-2">
                 <Checkbox
@@ -247,7 +263,7 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
               </Button>
             )}
           </div>
-          <div className="space-y-2 max-h-40 overflow-y-auto">
+          <div className={unboundedSections ? "space-y-2" : "space-y-2 max-h-40 overflow-y-auto"}>
             {availableOptions.roomTypes.map((roomType) => (
               <div key={roomType} className="flex items-center space-x-2">
                 <Checkbox
@@ -280,7 +296,7 @@ export function FiltersSidebar({ filters, onFiltersChange, products }: FiltersSi
               </Button>
             )}
           </div>
-          <div className="space-y-2 max-h-40 overflow-y-auto">
+          <div className={unboundedSections ? "space-y-2" : "space-y-2 max-h-40 overflow-y-auto"}>
             {availableOptions.materials.map((material) => (
               <div key={material} className="flex items-center space-x-2">
                 <Checkbox

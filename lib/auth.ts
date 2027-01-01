@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken"
 import bcrypt from "bcryptjs"
 import { sql } from "@/lib/db"
-import type { NextRequest } from "next/server"
+import { NextResponse, type NextRequest } from "next/server"
 
 const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key"
 
@@ -82,14 +82,14 @@ export function requireAuth(handler: (request: NextRequest, context?: any) => Pr
     try {
       const authHeader = request.headers.get("authorization")
       if (!authHeader || !authHeader.startsWith("Bearer ")) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 })
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
       }
 
       const token = authHeader.substring(7)
       const user = verifyToken(token)
 
       if (!user) {
-        return Response.json({ error: "Invalid token" }, { status: 401 })
+        return NextResponse.json({ error: "Invalid token" }, { status: 401 })
       }
       // Add user to request context
       ;(request as any).user = user
@@ -97,7 +97,7 @@ export function requireAuth(handler: (request: NextRequest, context?: any) => Pr
       return handler(request, context)
     } catch (error) {
       console.error("Auth middleware error:", error)
-      return Response.json({ error: "Authentication failed" }, { status: 401 })
+      return NextResponse.json({ error: "Authentication failed" }, { status: 401 })
     }
   }
 }

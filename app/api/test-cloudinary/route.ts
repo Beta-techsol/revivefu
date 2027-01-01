@@ -1,3 +1,4 @@
+import { NextResponse } from "next/server"
 import { uploadImage } from "@/lib/cloudinary"
 
 export async function GET() {
@@ -8,7 +9,7 @@ export async function GET() {
 
     const result = await uploadImage(testImageBase64, "test")
 
-    return Response.json({
+    return NextResponse.json({
       success: true,
       message: "Cloudinary connection successful",
       testUpload: {
@@ -18,7 +19,7 @@ export async function GET() {
     })
   } catch (error: any) {
     console.error("Cloudinary test error:", error)
-    return Response.json(
+    return NextResponse.json(
       {
         success: false,
         error: error.message,

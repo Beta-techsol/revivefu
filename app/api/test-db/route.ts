@@ -1,3 +1,4 @@
+import { NextResponse } from "next/server"
 import { sql, testConnection } from "@/lib/db"
 
 export async function GET() {
@@ -24,7 +25,7 @@ export async function GET() {
       }
     }
 
-    return Response.json({
+    return NextResponse.json({
       success: true,
       connection: connectionTest,
       tables: tables.map((t: any) => t.table_name),
@@ -33,7 +34,7 @@ export async function GET() {
     })
   } catch (error: any) {
     console.error("Database test error:", error)
-    return Response.json(
+    return NextResponse.json(
       {
         success: false,
         error: error.message,

@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
 
     const categorizer = new AIProductCategorizer(crypto.randomUUID(), user)
 
-    let results
+    let results: any
     try {
       results = await categorizer.runCategorizationPipeline(dryRun)
     } catch (error) {

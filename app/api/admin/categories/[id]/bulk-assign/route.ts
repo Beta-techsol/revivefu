@@ -20,7 +20,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
       return NextResponse.json({ success: false, error: "Category not found" }, { status: 404 })
     }
 
-    let result
+    let result: any[]
     if (action === "remove") {
       result = await sql`
         DELETE FROM product_categories 
@@ -28,7 +28,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
         RETURNING product_id
       `
     } else {
-      const values = productIds.map((productId) => `('${productId}', '${categoryId}')`).join(",")
+      const values = productIds.map((productId: string | number) => `('${productId}', '${categoryId}')`).join(",")
       result = await sql`
         INSERT INTO product_categories (product_id, category_id)
         VALUES ${sql.unsafe(values)}

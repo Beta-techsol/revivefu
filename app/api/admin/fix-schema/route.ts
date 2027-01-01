@@ -27,7 +27,7 @@ export async function POST() {
       ) as exists
     `
 
-    const fixes = []
+    const fixes: string[] = []
 
     // If image_url doesn't exist but we need it for compatibility
     if (!imageUrlExists[0].exists && !imagesExists[0].exists) {

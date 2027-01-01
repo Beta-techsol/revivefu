@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
     console.log("Transactions API - Filters:", { search, status, paymentStatus })
 
     // Build base query
-    let transactions
+    let transactions: any[]
     if (search.trim()) {
       const searchTerm = `%${search.trim()}%`
       transactions = await sql`

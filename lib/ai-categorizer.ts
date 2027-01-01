@@ -146,7 +146,7 @@ Respond in JSON format:
         throw new Error("No response from OpenAI")
       }
 
-      let aiResult
+      let aiResult: any
       try {
         aiResult = JSON.parse(content)
       } catch (parseError) {

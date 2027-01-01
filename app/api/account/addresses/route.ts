@@ -69,7 +69,7 @@ export async function GET(request: NextRequest) {
 
       console.log("Recent orders found:", recentOrder.length)
 
-      const defaultAddresses = []
+      const defaultAddresses: any[] = []
 
       if (recentOrder.length > 0) {
         const order = recentOrder[0]

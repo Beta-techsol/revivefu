@@ -159,7 +159,7 @@ export default function AdminBlogPage() {
   const renderPagination = () => {
     if (pagination.totalPages <= 1) return null
 
-    const pages = []
+    const pages: Array<number | string> = []
     const currentPage = pagination.page
     const totalPages = pagination.totalPages
 

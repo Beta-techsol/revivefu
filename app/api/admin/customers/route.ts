@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     console.log("Customers API - Filters:", { search, status })
 
     // Group by email to avoid duplicates, use most recent name and phone
-    let customers
+    let customers: any[]
     if (search.trim()) {
       const searchTerm = `%${search.trim()}%`
       customers = await sql`

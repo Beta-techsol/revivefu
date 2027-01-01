@@ -12,9 +12,9 @@ export async function GET(request: NextRequest) {
     }
 
     // Check if users table exists and its structure
-    let tableStructure = null
+    let tableStructure: any = null
     let userCount = 0
-    let sampleUsers = []
+    let sampleUsers: any[] = []
 
     try {
       const tableInfo = await sql`

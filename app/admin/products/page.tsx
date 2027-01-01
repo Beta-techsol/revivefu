@@ -706,7 +706,7 @@ export default function AdminProductsPage() {
               </Button>
 
               {Array.from({ length: Math.min(pagination.pages, 5) }, (_, i) => {
-                let page
+                let page: number
                 if (pagination.pages <= 5) {
                   page = i + 1
                 } else if (pagination.page <= 3) {

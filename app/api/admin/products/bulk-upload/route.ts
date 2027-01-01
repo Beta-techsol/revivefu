@@ -37,7 +37,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Invalid products data" }, { status: 400 })
     }
 
-    const results = []
+    const results: any[] = []
     const categoriesCreated = new Set<string>()
 
     for (const productData of products) {
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
           SELECT id FROM categories WHERE LOWER(slug) = LOWER(${categorySlug})
         `
 
-        let categoryId
+        let categoryId: any
         if (!existingCategory || existingCategory.length === 0) {
           const newCategory = await sql`
             INSERT INTO categories (name, slug, description, is_active)

@@ -165,15 +165,15 @@ export default function AnalyticsPage() {
       })
 
       // Generate sales data for chart (last 7 days)
-      const salesData = []
+      const salesData: Array<{ name: string; sales: number; orders: number }> = []
       for (let i = 6; i >= 0; i--) {
         const date = new Date(now.getTime() - i * 24 * 60 * 60 * 1000)
-        const dayOrders = filteredOrders.filter((order) => {
+        const dayOrders = filteredOrders.filter((order: any) => {
           const orderDate = new Date(order.created_at)
           return orderDate.toDateString() === date.toDateString()
         })
 
-        const daySales = dayOrders.reduce((sum, order) => sum + safeParseFloat(order.total_amount), 0)
+        const daySales = dayOrders.reduce((sum: number, order: any) => sum + safeParseFloat(order.total_amount), 0)
 
         salesData.push({
           name: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
@@ -184,7 +184,7 @@ export default function AnalyticsPage() {
 
       // Generate category data (based on order statuses)
       const statusCounts = filteredOrders.reduce(
-        (acc, order) => {
+        (acc: Record<string, number>, order: any) => {
           const status = order.status || "unknown"
           acc[status] = (acc[status] || 0) + 1
           return acc

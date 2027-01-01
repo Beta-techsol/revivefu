@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     const offset = (page - 1) * limit
 
     // Build WHERE conditions
-    const whereConditions = []
+    const whereConditions: string[] = []
     let searchCondition = ""
 
     if (search) {

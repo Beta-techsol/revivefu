@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Not authenticated" }, { status: 401 })
     }
 
-    let user = null
+    let user: any = null
     let isAdmin = false
 
     // Try admin token first

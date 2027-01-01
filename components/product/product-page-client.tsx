@@ -13,7 +13,13 @@ import { useCart } from "@/hooks/use-cart"
 import { useToast } from "@/hooks/use-toast"
 import { useWishlist } from "@/hooks/use-wishlist"
 import { useCompare } from "@/hooks/use-compare"
-import { buildMerchantReturnPolicy, buildValidatedFaqJsonLd } from "@/lib/seo/technical-audit"
+import { buildValidatedFaqJsonLd } from "@/lib/seo/technical-audit"
+import {
+  buildMerchantProductJsonLd,
+  computeProductAvailability,
+  computeProductPricing,
+  getCanonicalBaseUrl,
+} from "@/lib/merchant/shared"
 
 export interface ProductPageItem {
   id: string
@@ -94,9 +100,13 @@ export default function ProductPageClient({
 
   const productImages = getProductImages(product.images)
   const safeImages = productImages.length > 0 ? productImages : ["/placeholder.svg"]
-  const stockQuantity = Number.isFinite(Number(product.stock_quantity))
-    ? Math.max(0, Number(product.stock_quantity))
-    : 0
+  const pricing = computeProductPricing(product.price, product.compare_price)
+  const availability = computeProductAvailability({
+    stockQuantity: product.stock_quantity,
+    continueSelling: product.continue_selling,
+    trackQuantity: product.track_quantity,
+  })
+  const stockQuantity = availability.stockQuantity
   const averageRating = Number.isFinite(Number(product.average_rating)) ? Number(product.average_rating) : 0
   const reviewCount = Number.isFinite(Number(product.review_count)) ? Number(product.review_count) : 0
 
@@ -127,15 +137,15 @@ export default function ProductPageClient({
     const compareItem = {
       id: product.slug,
       name: product.name,
-      price: product.price,
-      originalPrice: product.compare_price ?? undefined,
+      price: pricing.sellingPrice ?? product.price,
+      originalPrice: pricing.isOnSale ? pricing.comparePrice ?? undefined : undefined,
       image: safeImages[0] || "/placeholder.svg",
       category: product.category_name || "Furniture",
       material: product.material || "",
       brand: "Revive Furniture",
       rating: averageRating,
       reviews: reviewCount,
-      inStock: stockQuantity > 0 || Boolean(product.continue_selling),
+      inStock: availability.inStock,
     }
 
     if (isInCompare(product.slug)) {
@@ -185,7 +195,7 @@ export default function ProductPageClient({
     { label: product.name },
   ]
 
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
+  const baseUrl = getCanonicalBaseUrl()
   const canonicalUrl = product.seo_data?.canonicalUrl?.trim() || `${baseUrl}/product/${product.slug}`
 
   const plainSchemaDescription = (product.description || product.short_description || product.name || "")
@@ -199,48 +209,20 @@ export default function ProductPageClient({
       : `${baseUrl}${img.startsWith("/") ? img : `/${img}`}`,
   )
 
-  const productSchema: Record<string, any> = {
-    "@context": "https://schema.org/",
-    "@type": "Product",
+  const productSchema = buildMerchantProductJsonLd({
     name: product.name,
-    ...(product.sku ? { sku: product.sku } : {}),
+    sku: product.sku || undefined,
     url: canonicalUrl,
-    image: absoluteImages,
+    images: absoluteImages,
     description: plainSchemaDescription,
-    brand: {
-      "@type": "Brand",
-      name: "Revive Furniture",
-    },
-    ...(product.category_name ? { category: product.category_name } : {}),
-    ...(product.material ? { material: product.material } : {}),
-    offers: {
-      "@type": "Offer",
-      url: canonicalUrl,
-      priceCurrency: "PKR",
-      price: product.price ?? 0,
-      availability:
-        stockQuantity > 0 || Boolean(product.continue_selling)
-          ? "https://schema.org/InStock"
-          : "https://schema.org/OutOfStock",
-      itemCondition: "https://schema.org/NewCondition",
-      seller: {
-        "@type": "Organization",
-        name: "Revive Furniture",
-        url: baseUrl,
-      },
-      hasMerchantReturnPolicy: buildMerchantReturnPolicy(baseUrl),
-    },
-  }
-
-  if (reviewCount > 0 && averageRating > 0) {
-    productSchema.aggregateRating = {
-      "@type": "AggregateRating",
-      ratingValue: averageRating.toString(),
-      reviewCount: reviewCount.toString(),
-      bestRating: "5",
-      worstRating: "1",
-    }
-  }
+    categoryName: product.category_name || undefined,
+    material: product.material || undefined,
+    pricing,
+    availability,
+    averageRating,
+    reviewCount,
+    baseUrl,
+  })
 
   const breadcrumbSchema = {
     "@context": "https://schema.org/",
@@ -288,9 +270,9 @@ export default function ProductPageClient({
   if (product.category_name?.trim()) specifications.Category = product.category_name.trim()
   if (product.room_type?.trim()) specifications["Room Type"] = product.room_type.trim()
   specifications.Availability =
-    stockQuantity > 0
+    availability.source === "in_stock_quantity"
       ? `In Stock (${stockQuantity} available)`
-      : Boolean(product.continue_selling)
+      : availability.inStock
         ? "Available on Order"
         : "Out of Stock"
 
@@ -298,15 +280,15 @@ export default function ProductPageClient({
     id: product.id,
     slug: product.slug,
     name: product.name,
-    price: product.price ?? 0,
-    originalPrice: product.compare_price ?? undefined,
+    price: pricing.sellingPrice ?? product.price ?? 0,
+    originalPrice: pricing.isOnSale ? pricing.comparePrice ?? undefined : undefined,
     rating: averageRating,
     average_rating: averageRating,
     review_count: reviewCount,
     sizes: [] as string[],
     sku: product.sku || "",
     categories: [product.category_name, product.room_type].filter(Boolean),
-    inStock: stockQuantity > 0 || Boolean(product.continue_selling),
+    inStock: availability.inStock,
     description: product.description || product.short_description || "",
     images: safeImages,
     imageAlts: product.seo_data?.imageAltTexts || [],

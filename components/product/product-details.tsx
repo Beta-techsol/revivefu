@@ -58,13 +58,13 @@ export default function ProductDetails({ product, onAddToCart, onBuyNow, onCompa
       {/* Price */}
       <div className="flex items-center gap-3">
         <span className="text-3xl font-bold text-gray-900">{formatPrice(product.price)}</span>
-        {product.originalPrice && (
-          <span className="text-xl text-gray-500 line-through">{formatPrice(product.originalPrice)}</span>
-        )}
-        {product.originalPrice && (
-          <Badge variant="destructive" className="text-sm">
-            Save {formatPrice(product.originalPrice - product.price)}
-          </Badge>
+        {product.originalPrice && product.originalPrice > product.price && (
+          <>
+            <span className="text-xl text-gray-500 line-through">{formatPrice(product.originalPrice)}</span>
+            <Badge variant="destructive" className="text-sm">
+              Save {formatPrice(product.originalPrice - product.price)}
+            </Badge>
+          </>
         )}
       </div>
 

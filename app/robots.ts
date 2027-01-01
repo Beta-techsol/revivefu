@@ -17,6 +17,7 @@ export default function robots(): MetadataRoute.Robots {
           "/shop",
           "/category/",
           "/product/",
+          "/merchant-feed.xml",
           "/blog",
           "/returns-refunds",
           "/about",
@@ -45,6 +46,7 @@ export default function robots(): MetadataRoute.Robots {
       {
         userAgent: [
           "Googlebot",
+          "Storebot-Google",
           "Bingbot",
           "Applebot",
           "OAI-SearchBot",
@@ -53,7 +55,8 @@ export default function robots(): MetadataRoute.Robots {
           "AdsBot-Google",
           "GoogleReadAloud",
         ],
-        allow: "/",
+        allow: ["/", "/merchant-feed.xml"],
+        disallow: ["/admin/", "/api/", "/account/", "/_next/", "/checkout/"],
       },
     ],
     sitemap: `${baseUrl}/sitemap.xml`,

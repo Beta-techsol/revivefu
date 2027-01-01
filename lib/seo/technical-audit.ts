@@ -1,6 +1,20 @@
 import { stripHtmlToText } from "./html-sanitizer"
 import type { CategorySeoSnapshot, ProductSeoSnapshot, SeoFaqItem, TechnicalAuditResult, TechnicalCheckItem } from "./types"
 
+export function buildMerchantReturnPolicy(baseUrl: string): Record<string, unknown> {
+  const cleanBase = baseUrl.replace(/\/$/, "")
+  return {
+    "@type": "MerchantReturnPolicy",
+    applicableCountry: "PK",
+    returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
+    merchantReturnDays: 7,
+    returnMethod: "https://schema.org/ReturnByMail",
+    returnFees: "https://schema.org/ReturnFeesCustomerResponsibility",
+    refundType: "https://schema.org/FullRefund",
+    merchantReturnLink: `${cleanBase}/returns-refunds`,
+  }
+}
+
 export function buildValidatedProductJsonLd(product: ProductSeoSnapshot): Record<string, unknown> {
   const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || "https://revivefurniture.pk").replace(/\/$/, "")
   const canonicalUrl = product.canonicalUrl?.trim() || `${baseUrl}/product/${product.slug}`
@@ -43,6 +57,7 @@ export function buildValidatedProductJsonLd(product: ProductSeoSnapshot): Record
         name: "Revive Furniture Pakistan",
         url: baseUrl,
       },
+      hasMerchantReturnPolicy: buildMerchantReturnPolicy(baseUrl),
     },
   }
 
@@ -229,6 +244,27 @@ export function runTechnicalSeoAudit(product: ProductSeoSnapshot): TechnicalAudi
   if (!product.sku) jsonLdWarnings.push("SKU is empty; recommended for merchant structured data.")
   if (product.reviewCount === 0) {
     jsonLdWarnings.push("No verified DB reviews yet; aggregateRating omitted cleanly.")
+  }
+  const offerObj = (productJsonLd.offers || {}) as Record<string, unknown>
+  const returnPolicyObj = (offerObj.hasMerchantReturnPolicy || null) as Record<string, unknown> | null
+  if (!returnPolicyObj) {
+    jsonLdWarnings.push("Offer.hasMerchantReturnPolicy is missing.")
+  } else {
+    if (!returnPolicyObj.applicableCountry || !returnPolicyObj.returnPolicyCategory) {
+      jsonLdErrors.push("MerchantReturnPolicy missing applicableCountry or returnPolicyCategory.")
+    }
+    if (
+      returnPolicyObj.returnFees === "https://schema.org/ReturnShippingFees" &&
+      !returnPolicyObj.returnShippingFeesAmount
+    ) {
+      jsonLdErrors.push("MerchantReturnPolicy requires returnShippingFeesAmount when returnFees is ReturnShippingFees.")
+    }
+    if (
+      returnPolicyObj.returnFees === "https://schema.org/ReturnFeesCustomerResponsibility" &&
+      returnPolicyObj.returnShippingFeesAmount
+    ) {
+      jsonLdErrors.push("Omit returnShippingFeesAmount when returnFees is ReturnFeesCustomerResponsibility.")
+    }
   }
 
   checks.push({

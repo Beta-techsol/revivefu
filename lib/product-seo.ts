@@ -2,6 +2,7 @@
 // Use this to generate SEO-optimized meta tags for individual products
 
 import { seoConfig } from "./seo-config"
+import { buildMerchantReturnPolicy } from "./seo/technical-audit"
 
 export interface ProductSEOData {
   id: string
@@ -85,6 +86,7 @@ export function generateProductSchema(product: ProductSEOData) {
         name: "Revive Furniture Pakistan",
         url: seoConfig.baseUrl,
       },
+      hasMerchantReturnPolicy: buildMerchantReturnPolicy(seoConfig.baseUrl),
     },
     aggregateRating: product.rating
       ? {

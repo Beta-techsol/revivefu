@@ -13,7 +13,7 @@ import { useCart } from "@/hooks/use-cart"
 import { useToast } from "@/hooks/use-toast"
 import { useWishlist } from "@/hooks/use-wishlist"
 import { useCompare } from "@/hooks/use-compare"
-import { buildValidatedFaqJsonLd } from "@/lib/seo/technical-audit"
+import { buildMerchantReturnPolicy, buildValidatedFaqJsonLd } from "@/lib/seo/technical-audit"
 
 export interface ProductPageItem {
   id: string
@@ -228,6 +228,7 @@ export default function ProductPageClient({
         name: "Revive Furniture",
         url: baseUrl,
       },
+      hasMerchantReturnPolicy: buildMerchantReturnPolicy(baseUrl),
     },
   }
 

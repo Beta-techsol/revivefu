@@ -88,7 +88,7 @@ export function generateCategoryMetadata(
   const title = options?.seoTitle?.trim() || defaultTitle
   const description = generateMetaDescription(options?.metaDescription?.trim() || defaultDescription, 165)
   const keywords =
-    Array.isArray(options?.keywords) && options.keywords.length > 0
+    options && Array.isArray(options.keywords) && options.keywords.length > 0
       ? options.keywords.filter(Boolean)
       : [
           cleanName,
